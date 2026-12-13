@@ -16,7 +16,7 @@ concurrency:
 jobs:
   codeql:
     name: CodeQL Deep Scan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       actions: read # Read workflow run metadata for CodeQL
@@ -38,7 +38,7 @@ jobs:
 
   cargo-deny:
     name: Weekly Dependency Audit
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -59,7 +59,7 @@ jobs:
 
   zizmor:
     name: Workflow Security Audit
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -72,7 +72,7 @@ jobs:
 
   mutants:
     name: Weekly Mutation Testing
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read

@@ -16,7 +16,7 @@ concurrency:
 jobs:
   release-please:
     name: Release Please
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: write # Create release tags and draft releases
@@ -247,7 +247,7 @@ jobs:
     name: Upload & Attest Release Assets
     needs: [release-please, test-app, build-app]
     if: ${{ needs.release-please.outputs.release_created == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: write # Upload release assets and publish release

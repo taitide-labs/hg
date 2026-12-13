@@ -17,7 +17,7 @@ concurrency:
 jobs:
   plan:
     name: Path Filter
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -62,7 +62,7 @@ jobs:
     name: Docs Checks
     needs: plan
     if: ${{ github.event_name == 'pull_request' && needs.plan.outputs.release_pr != 'true' && (needs.plan.outputs.docs == 'true' || needs.plan.outputs.code == 'true') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -81,7 +81,7 @@ jobs:
     name: Checks
     needs: plan
     if: ${{ github.event_name == 'merge_group' && needs.plan.outputs.code == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
       CARGO_INCREMENTAL: 0
@@ -113,7 +113,7 @@ jobs:
     name: Security
     needs: plan
     if: ${{ (github.event_name == 'pull_request' && needs.plan.outputs.release_pr != 'true') || needs.plan.outputs.deps == 'true' || needs.plan.outputs.workflows == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -148,7 +148,7 @@ jobs:
     name: Merge Gate
     needs: [plan, docs, checks, security]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 2
     steps:
       - name: Verify required checks
