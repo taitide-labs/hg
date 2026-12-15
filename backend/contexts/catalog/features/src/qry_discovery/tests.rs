@@ -295,7 +295,7 @@ fn codec_parses_home_feed_and_normalizes_urls() {
     let feed = parse_home_feed(home_data, 1_700_000_000).expect("parse home");
     assert_eq!(
         feed.banners.first().expect("banner").image_url,
-        "https://pic.qnlycc.cn/upload_01/banner.jpg"
+        "https://pic.hfdqcn.cn/upload_01/banner.jpg"
     );
     let featured = feed.featured.first().expect("featured");
     assert_eq!(

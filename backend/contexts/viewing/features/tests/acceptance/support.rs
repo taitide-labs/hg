@@ -154,6 +154,8 @@ pub fn sample_online_ticket(key: EpisodeKey) -> PlaybackTicket {
             auth_header_name: None,
             auth_header_value: None,
             cdn_app: None,
+            m3u8_enabled: true,
+            other_enabled: true,
         },
         issued_at_epoch_secs: 1_700_000_000,
         expires_at_epoch_secs: 1_700_001_800,

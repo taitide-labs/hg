@@ -5,10 +5,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
+use hg_backend_contracts::catalog::CdnAuthHeaders;
 use http_body_util::Full;
 use hyper::header::CONTENT_TYPE;
 use hyper::{Method, Response, StatusCode};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, REFERER, USER_AGENT};
 use sha2::{Digest as _, Sha256};
 use sqlx::FromRow;
 use url::Url;
@@ -17,6 +18,7 @@ use crate::clock::Clock;
 use crate::db::LocalDatabase;
 use crate::error::InfraError;
 use crate::storage::StorageLayout;
+use crate::v1_manifest::decode_v1_manifest;
 
 const DEFAULT_CACHE_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
 const BYTES_PER_MB: u64 = 1024 * 1024;
@@ -205,21 +207,38 @@ impl PlaybackCacheStore {
 #[derive(Debug, Clone)]
 pub(super) struct OnlineStreamSession {
     pub(super) manifest_url: Url,
-    pub(super) headers: HeaderMap,
+    pub(super) base_headers: HeaderMap,
+    pub(super) auth_headers: HeaderMap,
+    pub(super) m3u8_enabled: bool,
+    pub(super) other_enabled: bool,
+}
+
+impl OnlineStreamSession {
+    fn headers_for_url(&self, target_url: &Url) -> HeaderMap {
+        let mut combined = self.base_headers.clone();
+        if self.auth_headers.is_empty() {
+            return combined;
+        }
+        let lower_path = target_url.path().to_ascii_lowercase();
+        let attach = if lower_path.ends_with(".m3u8") {
+            self.m3u8_enabled
+        } else {
+            self.other_enabled
+        };
+        if attach {
+            for (name, val) in &self.auth_headers {
+                combined.insert(name.clone(), val.clone());
+            }
+        }
+        combined
+    }
 }
 
 pub(super) fn build_online_session(
     stream_url: &str,
     raw_headers: &[(String, String)],
 ) -> Result<OnlineStreamSession, InfraError> {
-    let manifest_url = Url::parse(stream_url).map_err(|err| InfraError::InvalidPath {
-        detail: format!("在线播放地址非法: {err}"),
-    })?;
-    if !matches!(manifest_url.scheme(), "http" | "https") {
-        return Err(InfraError::InvalidPath {
-            detail: format!("在线播放地址协议不受支持: {}", manifest_url.scheme()),
-        });
-    }
+    let manifest_url = parse_manifest_url(stream_url)?;
 
     let mut headers = HeaderMap::new();
     for (name, value) in raw_headers {
@@ -234,8 +253,68 @@ pub(super) fn build_online_session(
 
     Ok(OnlineStreamSession {
         manifest_url,
-        headers,
+        base_headers: HeaderMap::new(),
+        auth_headers: headers,
+        m3u8_enabled: true,
+        other_enabled: true,
     })
+}
+
+pub(super) fn build_online_session_from_cdn(
+    stream_url: &str,
+    cdn: &CdnAuthHeaders,
+) -> Result<OnlineStreamSession, InfraError> {
+    let manifest_url = parse_manifest_url(stream_url)?;
+
+    let mut base_headers = HeaderMap::new();
+    if !cdn.referer.trim().is_empty()
+        && let Ok(val) = HeaderValue::from_str(cdn.referer.trim())
+    {
+        base_headers.insert(REFERER, val);
+    }
+    if !cdn.user_agent.trim().is_empty()
+        && let Ok(val) = HeaderValue::from_str(cdn.user_agent.trim())
+    {
+        base_headers.insert(USER_AGENT, val);
+    }
+
+    let mut auth_headers = HeaderMap::new();
+    if let (Some(name), Some(value)) = (&cdn.auth_header_name, &cdn.auth_header_value)
+        && !name.trim().is_empty()
+        && !value.trim().is_empty()
+        && let (Ok(header_name), Ok(header_value)) = (
+            HeaderName::from_bytes(name.trim().as_bytes()),
+            HeaderValue::from_str(value.trim()),
+        )
+    {
+        auth_headers.insert(header_name, header_value);
+        if let Some(app) = &cdn.cdn_app
+            && !app.trim().is_empty()
+            && let Ok(app_val) = HeaderValue::from_str(app.trim())
+        {
+            auth_headers.insert(HeaderName::from_static("x-cdn-app"), app_val);
+        }
+    }
+
+    Ok(OnlineStreamSession {
+        manifest_url,
+        base_headers,
+        auth_headers,
+        m3u8_enabled: cdn.m3u8_enabled,
+        other_enabled: cdn.other_enabled,
+    })
+}
+
+fn parse_manifest_url(stream_url: &str) -> Result<Url, InfraError> {
+    let manifest_url = Url::parse(stream_url).map_err(|err| InfraError::InvalidPath {
+        detail: format!("在线播放地址非法: {err}"),
+    })?;
+    if !matches!(manifest_url.scheme(), "http" | "https") {
+        return Err(InfraError::InvalidPath {
+            detail: format!("在线播放地址协议不受支持: {}", manifest_url.scheme()),
+        });
+    }
+    Ok(manifest_url)
 }
 
 pub(super) async fn proxy_online_request(
@@ -256,7 +335,7 @@ pub(super) async fn proxy_online_request(
         _ => return empty_response(StatusCode::NOT_FOUND),
     };
 
-    let url_looks_like_playlist = is_hls_playlist(&target_url, None);
+    let url_looks_like_playlist = subpath == "manifest.m3u8" || is_hls_playlist(&target_url, None);
     let cache_key = (!url_looks_like_playlist && *method == Method::GET)
         .then(|| segment_cache_key(&target_url));
 
@@ -266,29 +345,19 @@ pub(super) async fn proxy_online_request(
         return ok_response(content_type_for_url(&target_url), cached);
     }
 
-    let req_builder = if *method == Method::HEAD {
-        client.head(target_url.clone())
-    } else {
-        client.get(target_url.clone())
+    let request_headers = session.headers_for_url(&target_url);
+    let Some((status, upstream_ct, raw_bytes)) =
+        fetch_upstream_asset_with_retry(client, method, &target_url, &request_headers).await
+    else {
+        return empty_response(StatusCode::BAD_GATEWAY);
     };
-    let upstream_resp = match req_builder.headers(session.headers.clone()).send().await {
-        Ok(resp) => resp,
-        Err(_) => return empty_response(StatusCode::BAD_GATEWAY),
-    };
-
-    let status =
-        StatusCode::from_u16(upstream_resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let upstream_ct = upstream_resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(ToOwned::to_owned);
 
     if !status.is_success() {
         return empty_response(status);
     }
 
-    let is_playlist = is_hls_playlist(&target_url, upstream_ct.as_deref());
+    let is_playlist =
+        subpath == "manifest.m3u8" || is_hls_playlist(&target_url, upstream_ct.as_deref());
     let content_type = if is_playlist {
         "application/vnd.apple.mpegurl".to_owned()
     } else {
@@ -299,12 +368,12 @@ pub(super) async fn proxy_online_request(
         return ok_response(&content_type, Bytes::new());
     }
 
-    let Ok(raw_bytes) = upstream_resp.bytes().await else {
-        return empty_response(StatusCode::BAD_GATEWAY);
-    };
     let body = if is_playlist {
         match std::str::from_utf8(&raw_bytes) {
-            Ok(text) => Bytes::from(rewrite_hls_playlist(text, &target_url, token)),
+            Ok(text) => {
+                let decoded = decode_v1_manifest(text);
+                Bytes::from(rewrite_hls_playlist(&decoded, &target_url, token))
+            }
             Err(_) => raw_bytes,
         }
     } else {
@@ -315,6 +384,46 @@ pub(super) async fn proxy_online_request(
     };
 
     ok_response(&content_type, body)
+}
+
+async fn fetch_upstream_asset_with_retry(
+    client: &reqwest::Client,
+    method: &Method,
+    target_url: &Url,
+    headers: &HeaderMap,
+) -> Option<(StatusCode, Option<String>, Bytes)> {
+    for attempt in 0..2_u8 {
+        let req_builder = if *method == Method::HEAD {
+            client.head(target_url.clone())
+        } else {
+            client.get(target_url.clone())
+        };
+        let Ok(upstream_resp) = req_builder.headers(headers.clone()).send().await else {
+            if attempt == 0 {
+                continue;
+            }
+            return None;
+        };
+
+        let status = StatusCode::from_u16(upstream_resp.status().as_u16())
+            .unwrap_or(StatusCode::BAD_GATEWAY);
+        let upstream_ct = upstream_resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(ToOwned::to_owned);
+
+        if *method == Method::HEAD || !status.is_success() {
+            return Some((status, upstream_ct, Bytes::new()));
+        }
+
+        match upstream_resp.bytes().await {
+            Ok(bytes) => return Some((status, upstream_ct, bytes)),
+            Err(_) if attempt == 0 => continue,
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 fn segment_cache_key(url: &Url) -> String {

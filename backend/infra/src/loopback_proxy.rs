@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use tokio::sync::{Semaphore, oneshot};
 use crate::clock::Clock;
 use crate::cover_cache::CoverCacheStore;
 use crate::db::LocalDatabase;
+use crate::edge_crypto::EdgeHttpClient;
 use crate::error::InfraError;
 use crate::storage::StorageLayout;
 
@@ -30,14 +32,18 @@ mod cover;
 mod online;
 
 use cover::{CoverProxyContext, build_cover_proxy_url, proxy_cover_request};
-use online::{OnlineStreamSession, PlaybackCacheStore, build_online_session, proxy_online_request};
+use hg_backend_contracts::catalog::CdnAuthHeaders;
+use online::{
+    OnlineStreamSession, PlaybackCacheStore, build_online_session, build_online_session_from_cdn,
+    proxy_online_request,
+};
 
 const MAX_BG_COVER_OPT_TASKS: usize = 2;
 
 #[derive(Debug, Clone)]
 enum SessionTarget {
     Offline { episode_dir: PathBuf },
-    Online(OnlineStreamSession),
+    Online(Box<OnlineStreamSession>),
 }
 
 #[derive(Debug, Clone)]
@@ -51,10 +57,11 @@ struct SessionRegistry {
     sessions: HashMap<String, RegisteredSession>,
 }
 
-#[derive(Debug)]
 struct LoopbackInner {
     addr: SocketAddr,
     storage: Arc<StorageLayout>,
+    clock: Option<Arc<dyn Clock>>,
+    edge_client: Mutex<Option<Arc<EdgeHttpClient>>>,
     playback_cache: Option<PlaybackCacheStore>,
     cover_cache: Option<CoverCacheStore>,
     cover_store_limiter: Arc<Semaphore>,
@@ -65,6 +72,14 @@ struct LoopbackInner {
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
 }
 
+impl fmt::Debug for LoopbackInner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoopbackInner")
+            .field("addr", &self.addr)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LoopbackProxyHandle {
     inner: Arc<LoopbackInner>,
@@ -72,7 +87,7 @@ pub struct LoopbackProxyHandle {
 
 impl LoopbackProxyHandle {
     pub async fn start(storage: Arc<StorageLayout>) -> Result<Self, InfraError> {
-        Self::start_inner(storage, None, None).await
+        Self::start_inner(storage, None, None, None).await
     }
 
     pub async fn start_with_cache(
@@ -82,8 +97,18 @@ impl LoopbackProxyHandle {
     ) -> Result<Self, InfraError> {
         let playback_cache =
             PlaybackCacheStore::new(db.clone(), Arc::clone(&storage), Arc::clone(&clock));
-        let cover_cache = CoverCacheStore::new(db, Arc::clone(&storage), clock);
-        Self::start_inner(storage, Some(playback_cache), Some(cover_cache)).await
+        let cover_cache = CoverCacheStore::new(db, Arc::clone(&storage), Arc::clone(&clock));
+        Self::start_inner(
+            storage,
+            Some(clock),
+            Some(playback_cache),
+            Some(cover_cache),
+        )
+        .await
+    }
+
+    pub fn set_edge_client(&self, client: Arc<EdgeHttpClient>) {
+        *self.inner.edge_client.lock() = Some(client);
     }
 
     pub fn set_playback_cache_limit_override(&self, limit_bytes: Option<u64>) {
@@ -100,6 +125,7 @@ impl LoopbackProxyHandle {
 
     async fn start_inner(
         storage: Arc<StorageLayout>,
+        clock: Option<Arc<dyn Clock>>,
         playback_cache: Option<PlaybackCacheStore>,
         cover_cache: Option<CoverCacheStore>,
     ) -> Result<Self, InfraError> {
@@ -118,6 +144,8 @@ impl LoopbackProxyHandle {
         let inner = Arc::new(LoopbackInner {
             addr,
             storage,
+            clock,
+            edge_client: Mutex::new(None),
             playback_cache,
             cover_cache,
             cover_store_limiter: Arc::new(Semaphore::new(MAX_BG_COVER_OPT_TASKS)),
@@ -190,6 +218,24 @@ impl LoopbackProxyHandle {
         headers: &[(String, String)],
     ) -> Result<String, InfraError> {
         let session = build_online_session(stream_url, headers)?;
+        self.insert_online_session(key, session)
+    }
+
+    pub fn register_online_stream_cdn(
+        &self,
+        key: EpisodeKey,
+        stream_url: &str,
+        cdn: &CdnAuthHeaders,
+    ) -> Result<String, InfraError> {
+        let session = build_online_session_from_cdn(stream_url, cdn)?;
+        self.insert_online_session(key, session)
+    }
+
+    fn insert_online_session(
+        &self,
+        key: EpisodeKey,
+        session: OnlineStreamSession,
+    ) -> Result<String, InfraError> {
         let token = format!(
             "online-{}-{}-{}",
             key.series_id,
@@ -200,7 +246,7 @@ impl LoopbackProxyHandle {
             token.clone(),
             RegisteredSession {
                 key,
-                target: SessionTarget::Online(session),
+                target: SessionTarget::Online(Box::new(session)),
             },
         );
 
@@ -275,9 +321,16 @@ async fn handle_request(req: Request<Incoming>, inner: &LoopbackInner) -> Respon
         && !encoded.is_empty()
         && !encoded.contains('/')
     {
+        let edge_client = inner.edge_client.lock().clone();
+        let now_secs = inner
+            .clock
+            .as_ref()
+            .map_or(0, |clock| clock.now_epoch_secs());
         return proxy_cover_request(
             CoverProxyContext {
                 http_client: &inner.http_client,
+                edge_client,
+                now_secs,
                 storage: &inner.storage,
                 cover_cache: inner.cover_cache.as_ref(),
                 store_limiter: &inner.cover_store_limiter,
@@ -297,7 +350,7 @@ async fn handle_request(req: Request<Incoming>, inner: &LoopbackInner) -> Respon
         let session = {
             let guard = inner.registry.lock();
             match guard.sessions.get(token).map(|s| &s.target) {
-                Some(SessionTarget::Online(online_session)) => Some(online_session.clone()),
+                Some(SessionTarget::Online(online_session)) => Some((**online_session).clone()),
                 Some(SessionTarget::Offline { .. }) | None => None,
             }
         };

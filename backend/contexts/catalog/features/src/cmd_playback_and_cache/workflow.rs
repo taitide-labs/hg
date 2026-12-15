@@ -18,6 +18,52 @@ pub fn playback_request_path(key: EpisodeKey) -> String {
     )
 }
 
+#[must_use]
+pub const fn compute_bucket_5min(now_epoch_millis: u64) -> u64 {
+    now_epoch_millis / 300_000
+}
+
+#[must_use]
+pub const fn compute_bucket_30min(now_epoch_millis: u64) -> u64 {
+    now_epoch_millis / 1_800_000
+}
+
+#[must_use]
+pub fn m3m_dispatch_path(now_epoch_millis: u64) -> String {
+    format!("/m3m/off/{}.json", compute_bucket_5min(now_epoch_millis))
+}
+
+#[must_use]
+pub fn m3m_static_play_path(key: EpisodeKey, now_epoch_millis: u64) -> String {
+    format!(
+        "/m3m/play/{}/{}.json?kind=episode&ep={}",
+        key.series_id,
+        compute_bucket_30min(now_epoch_millis),
+        key.ep_num
+    )
+}
+
+#[must_use]
+pub fn parse_dispatch_method(payload: &Value) -> Option<&str> {
+    payload
+        .get("data")
+        .and_then(|d| d.get("method"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+}
+
+#[must_use]
+pub fn is_static_play_payload_fresh(payload: &Value, now_epoch_millis: u64) -> bool {
+    let Some(ts_secs) = payload
+        .get("data")
+        .and_then(|d| d.get("timestamp"))
+        .and_then(Value::as_u64)
+    else {
+        return false;
+    };
+    ts_secs.saturating_mul(1_000) > now_epoch_millis.saturating_add(60_000)
+}
+
 pub fn parse_playback_ticket(
     key: EpisodeKey,
     payload: &Value,
@@ -90,6 +136,8 @@ fn parse_cdn_headers(cdn: Option<&Map<String, Value>>) -> CdnAuthHeaders {
             auth_header_name: None,
             auth_header_value: None,
             cdn_app: None,
+            m3u8_enabled: true,
+            other_enabled: true,
         };
     };
 
@@ -103,7 +151,21 @@ fn parse_cdn_headers(cdn: Option<&Map<String, Value>>) -> CdnAuthHeaders {
         auth_header_value: read_non_empty_str(map, "authValue")
             .or_else(|| read_non_empty_str(map, "auth_value")),
         cdn_app: read_string_or_u64(map, "app"),
+        m3u8_enabled: read_bool_with_default(map, "m3u8Enabled", "m3u8_enabled", true),
+        other_enabled: read_bool_with_default(map, "otherEnabled", "other_enabled", true),
     }
+}
+
+fn read_bool_with_default(
+    map: &Map<String, Value>,
+    camel: &str,
+    snake: &str,
+    default: bool,
+) -> bool {
+    map.get(camel)
+        .or_else(|| map.get(snake))
+        .and_then(Value::as_bool)
+        .unwrap_or(default)
 }
 
 fn read_non_empty_str(map: &Map<String, Value>, key: &str) -> Option<String> {

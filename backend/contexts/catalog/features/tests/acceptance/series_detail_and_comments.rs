@@ -1,7 +1,7 @@
 use std::num::{NonZeroU16, NonZeroU32};
 
 use aes::Aes128;
-use cbc::cipher::block_padding::Pkcs7;
+use cbc::cipher::block_padding::NoPadding;
 use cbc::cipher::{BlockModeEncrypt as _, KeyIvInit as _};
 use hg_backend_contracts::catalog::CatalogMetadataPort as _;
 use hg_catalog_features::qry_series_detail::{self, CatalogMetadataAdapter};
@@ -84,11 +84,14 @@ fn sample_replies_payload() -> Value {
 
 #[tokio::test]
 async fn series_detail_comments_and_metadata_port_decrypt_and_cache_covers() {
-    let cover_plain = b"\x89PNG\r\n\x1a\ncatalog-cover-image";
+    let cover_plain = b"\x89PNG\r\n\x1a\ncatalog-cover-image12345";
     let key: [u8; 16] = *b"f5d965df75336270";
     let iv: [u8; 16] = *b"97b60394abc2fbe1";
-    let encrypted_cover =
-        Aes128CbcEncryptor::new(&key.into(), &iv.into()).encrypt_padded_vec::<Pkcs7>(cover_plain);
+    let mut block_buf = cover_plain.to_vec();
+    let encrypted_cover = Aes128CbcEncryptor::new(&key.into(), &iv.into())
+        .encrypt_padded::<NoPadding>(&mut block_buf, cover_plain.len())
+        .expect("encrypt no padding")
+        .to_vec();
 
     let upstream = FakeCatalogUpstream::default()
         .with_json("/api/videos/101", sample_detail_payload())

@@ -13,11 +13,15 @@ use tokio::sync::Semaphore;
 use crate::cover_cache::{
     CoverCacheStore, build_cover_rel_path, normalize_cover_cache_key, optimize_cover_bytes,
 };
-use crate::edge_crypto::{DEFAULT_USER_AGENT, decrypt_cover_bytes, resolve_cover_url};
+use crate::edge_crypto::{
+    EdgeHttpClient, fetch_and_decrypt_cover_bytes, resolve_cover_url, sniff_plain_image_mime,
+};
 use crate::storage::StorageLayout;
 
 pub(super) struct CoverProxyContext<'a> {
     pub(super) http_client: &'a reqwest::Client,
+    pub(super) edge_client: Option<Arc<EdgeHttpClient>>,
+    pub(super) now_secs: u64,
     pub(super) storage: &'a Arc<StorageLayout>,
     pub(super) cover_cache: Option<&'a CoverCacheStore>,
     pub(super) store_limiter: &'a Arc<Semaphore>,
@@ -59,22 +63,14 @@ pub(super) async fn proxy_cover_request(
         }
     }
 
-    let Ok(resp) = ctx
-        .http_client
-        .get(&remote_url)
-        .header(reqwest::header::USER_AGENT, DEFAULT_USER_AGENT)
-        .send()
-        .await
+    let Ok(decrypted) = fetch_and_decrypt_cover_bytes(
+        ctx.http_client,
+        &remote_url,
+        ctx.now_secs,
+        ctx.edge_client.as_deref(),
+    )
+    .await
     else {
-        return empty_status(StatusCode::BAD_GATEWAY);
-    };
-    if !resp.status().is_success() {
-        return empty_status(StatusCode::BAD_GATEWAY);
-    }
-    let Ok(raw_bytes) = resp.bytes().await else {
-        return empty_status(StatusCode::BAD_GATEWAY);
-    };
-    let Ok(decrypted) = decrypt_cover_bytes(&raw_bytes) else {
         return empty_status(StatusCode::BAD_GATEWAY);
     };
 
@@ -124,12 +120,13 @@ fn decode_remote_url(encoded: &str) -> Option<String> {
 }
 
 fn detect_image_content_type(bytes: &[u8]) -> &'static str {
+    if let Some(mime) = sniff_plain_image_mime(bytes) {
+        return mime;
+    }
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         "image/jpeg"
     } else if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
         "image/png"
-    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        "image/webp"
     } else {
         "application/octet-stream"
     }

@@ -6,6 +6,7 @@ pub mod error;
 pub mod loopback_proxy;
 pub mod network;
 pub mod storage;
+pub mod v1_manifest;
 
 #[cfg(test)]
 mod tests;

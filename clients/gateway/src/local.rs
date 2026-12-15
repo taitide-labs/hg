@@ -184,13 +184,15 @@ impl LocalGateway {
                 })?,
         );
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-        let edge_client =
+        let edge_client = Arc::new(
             EdgeHttpClient::new(upstream_base_url, Arc::clone(&clock)).map_err(|err| {
                 ContractError::Internal {
                     detail: format!("初始化边缘加密客户端失败: {err}"),
                 }
-            })?;
-        let upstream: Arc<dyn CatalogUpstream> = Arc::new(EdgeCatalogUpstream::new(edge_client));
+            })?,
+        );
+        let upstream: Arc<dyn CatalogUpstream> =
+            Arc::new(EdgeCatalogUpstream::new(Arc::clone(&edge_client)));
         let segment_fetcher: Arc<dyn OfflineSegmentFetcher> =
             Arc::new(HttpSegmentFetcher::new().map_err(ContractError::from)?);
 
@@ -200,6 +202,7 @@ impl LocalGateway {
                     detail: format!("启动本地后端运行时失败: {err}"),
                 }
             })?;
+            runtime.loopback().set_edge_client(edge_client);
             let contexts = runtime.assemble_contexts(upstream, segment_fetcher);
             let _dispatched =
                 cmd_offline_library::dispatch_pending_outbox(&contexts.offline).await?;
@@ -377,7 +380,12 @@ impl AppGateway for LocalGateway {
 
     fn search_suggestions(&self, keyword: String) -> GatewayFuture<SearchSuggestion> {
         let catalog = self.contexts.catalog.clone();
-        self.dispatch(async move { qry_discovery::search_suggestions(&catalog, keyword).await })
+        let loopback = self.runtime.loopback().clone();
+        self.dispatch(async move {
+            let mut suggestion = qry_discovery::search_suggestions(&catalog, keyword).await?;
+            rewrite_series_summaries(&loopback, &mut suggestion.series);
+            Ok(suggestion)
+        })
     }
 
     fn hot_keywords(&self) -> GatewayFuture<Vec<HotKeyword>> {
