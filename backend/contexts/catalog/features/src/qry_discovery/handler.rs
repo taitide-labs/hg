@@ -112,12 +112,19 @@ pub async fn cached_home_snapshot(deps: &CatalogDeps) -> Option<HomeSnapshot> {
 pub async fn home_feed(deps: &CatalogDeps) -> Result<HomeFeed, ContractError> {
     let route = home_feed_route();
     let latest_route = home_latest_route();
+    let now_secs = deps.clock.now_epoch_secs();
     let (feed_res, latest_res) = tokio::join!(
-        execute_route(deps, &route, "首页聚合", parse_home_feed),
-        execute_route(deps, &latest_route, "首页最近更新", parse_home_latest),
+        execute_route(deps, &route, "首页聚合", move |data| {
+            parse_home_feed(data, now_secs)
+        }),
+        execute_route(deps, &latest_route, "首页最近更新", move |data| {
+            parse_home_latest(data, now_secs)
+        }),
     );
     let mut feed = feed_res?;
-    if let Ok(latest) = latest_res {
+    if let Ok(latest) = latest_res
+        && !latest.is_empty()
+    {
         feed.latest = latest;
     }
     save_snapshot_json(deps, SNAPSHOT_KEY_HOME_FEED, &feed).await;
@@ -142,8 +149,9 @@ pub async fn list_series(
 ) -> Result<PagedResult<SeriesSummary>, ContractError> {
     let page_req = request.page;
     let route = list_series_route(&request)?;
+    let now_secs = deps.clock.now_epoch_secs();
     execute_route(deps, &route, "剧目列表", move |data| {
-        parse_paged_series(data, page_req, "剧目列表")
+        parse_paged_series(data, page_req, "剧目列表", now_secs)
     })
     .await
 }
@@ -155,8 +163,9 @@ pub async fn list_ranking(
     let kind = request.kind;
     let page_req = request.page;
     let route = list_ranking_route(request);
+    let now_secs = deps.clock.now_epoch_secs();
     let paged = execute_route(deps, &route, "排行榜", move |data| {
-        parse_ranking(data, kind, page_req)
+        parse_ranking(data, kind, page_req, now_secs)
     })
     .await?;
     if kind == RankingKind::Hot && page_req.page.get() == 1 {
@@ -171,8 +180,9 @@ pub async fn search_series(
 ) -> Result<PagedResult<SeriesSummary>, ContractError> {
     let page_req = request.page;
     let route = search_series_route(&request)?;
+    let now_secs = deps.clock.now_epoch_secs();
     execute_route(deps, &route, "全文检索", move |data| {
-        parse_paged_series(data, page_req, "全文检索")
+        parse_paged_series(data, page_req, "全文检索", now_secs)
     })
     .await
 }
@@ -188,7 +198,11 @@ pub async fn search_suggestions(
             tags: Vec::new(),
         });
     };
-    execute_route(deps, &route, "搜索建议", parse_search_suggestions).await
+    let now_secs = deps.clock.now_epoch_secs();
+    execute_route(deps, &route, "搜索建议", move |data| {
+        parse_search_suggestions(data, now_secs)
+    })
+    .await
 }
 
 pub async fn hot_keywords(deps: &CatalogDeps) -> Result<Vec<HotKeyword>, ContractError> {

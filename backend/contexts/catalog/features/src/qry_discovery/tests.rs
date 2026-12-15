@@ -292,7 +292,7 @@ fn codec_parses_home_feed_and_normalizes_urls() {
         "首页",
     )
     .expect("home data");
-    let feed = parse_home_feed(home_data).expect("parse home");
+    let feed = parse_home_feed(home_data, 1_700_000_000).expect("parse home");
     assert_eq!(
         feed.banners.first().expect("banner").image_url,
         "https://pic.qnlycc.cn/upload_01/banner.jpg"
@@ -344,8 +344,13 @@ fn codec_parses_catalog_lists_rankings_and_search_models() {
         "榜单",
     )
     .expect("rank data");
-    let ranks =
-        parse_ranking(rank_data, RankingKind::Recommend, page_req(1, 20)).expect("parse ranking");
+    let ranks = parse_ranking(
+        rank_data,
+        RankingKind::Recommend,
+        page_req(1, 20),
+        1_700_000_000,
+    )
+    .expect("parse ranking");
     let entry = ranks.items.first().expect("rank 1");
     assert_eq!(entry.series.id, SeriesId::try_from(88).expect("id 88"));
     assert_eq!(entry.metric_label, "口碑推荐");
@@ -374,16 +379,20 @@ fn codec_parses_catalog_lists_rankings_and_search_models() {
         }),
         page_req(1, 20),
         "列表",
+        1_700_000_000,
     )
     .expect("paged");
     assert_eq!(paged.pagination.total, 1);
     assert_eq!(paged.pagination.pages, 1);
 
-    let suggest = parse_search_suggestions(json!({
-        "content": [{ "id": 5, "title": "星河", "cover": "/5.jpg" }],
-        "items": ["星河万里"],
-        "tags": ["科幻"]
-    }))
+    let suggest = parse_search_suggestions(
+        json!({
+            "content": [{ "id": 5, "title": "星河", "cover": "/5.jpg" }],
+            "items": ["星河万里"],
+            "tags": ["科幻"]
+        }),
+        1_700_000_000,
+    )
     .expect("suggest");
     assert_eq!(suggest.series.len(), 1);
     assert_eq!(suggest.phrases, vec!["星河万里".to_owned()]);
@@ -543,6 +552,7 @@ async fn dynamic_endpoints_bypass_and_never_write_cache() {
 
 #[test]
 fn list_series_and_ranking_parse_original_hot_and_new_flags() {
+    let now_secs = 1_795_600_000_u64;
     let list_json = json!({
         "items": [
             {
@@ -565,21 +575,22 @@ fn list_series_and_ranking_parse_original_hot_and_new_flags() {
                 "score": 9.1,
                 "is_original": 1,
                 "is_hot": 0,
-                "new_at": 1_795_574_760_u64
+                "new_at": now_secs - 3_600
             },
             {
                 "id": 15943,
-                "title": "普通剧目",
+                "title": "过期新剧",
                 "cover": "/c/15943.jpg",
                 "score": 8.0,
                 "is_original": 0,
                 "is_hot": 0,
-                "new_at": 0
+                "new_at": now_secs - 72 * 3_600
             }
         ],
         "total": 3
     });
-    let paged = parse_paged_series(list_json, page_req(1, 20), "列表").expect("parse paged");
+    let paged =
+        parse_paged_series(list_json, page_req(1, 20), "列表", now_secs).expect("parse paged");
     let first = paged.items.first().expect("first item");
     let second = paged.items.get(1).expect("second item");
     let third = paged.items.get(2).expect("third item");
@@ -609,7 +620,8 @@ fn list_series_and_ranking_parse_original_hot_and_new_flags() {
             }
         ]
     });
-    let ranked = parse_ranking(rank_json, RankingKind::Hot, page_req(1, 20)).expect("parse rank");
+    let ranked =
+        parse_ranking(rank_json, RankingKind::Hot, page_req(1, 20), now_secs).expect("parse rank");
     let ranked_first = ranked.items.first().expect("first rank item");
     assert!(ranked_first.series.is_original);
     assert!(ranked_first.series.is_hot);
@@ -646,7 +658,7 @@ async fn home_feed_fetches_and_parses_latest_shelf_from_api_home_latest() {
                             "total_episodes": 0,
                             "badge": "原创站点标识",
                             "is_hot": 1,
-                            "new_at": 1_795_574_760_u64
+                            "new_at": 1_699_999_000_u64
                         }
                     ],
                     "total": 1,

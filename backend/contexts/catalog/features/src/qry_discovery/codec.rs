@@ -178,12 +178,20 @@ struct RawVideoItem {
     new_at: u64,
 }
 
+const NEW_BADGE_WINDOW_SECS: u64 = 72 * 3600;
+
 fn resolve_original_flag(is_original: bool, badge: Option<&str>) -> bool {
     is_original || badge.is_some_and(|raw| !raw.trim().is_empty())
 }
 
-fn resolve_new_flag(is_new: bool, new_at: u64) -> bool {
-    is_new || new_at > 0
+const fn resolve_new_flag(is_new: bool, new_at: u64, now_secs: u64) -> bool {
+    if is_new {
+        return true;
+    }
+    if new_at == 0 || now_secs < new_at {
+        return false;
+    }
+    now_secs - new_at < NEW_BADGE_WINDOW_SECS
 }
 
 fn resolve_episode_count(episode_count: Option<u32>, total_episodes: Option<u32>) -> u32 {
@@ -205,10 +213,10 @@ fn normalize_cover_url(raw: &str) -> String {
 }
 
 impl RawVideoItem {
-    fn into_summary(self, context: &str) -> Result<SeriesSummary, ContractError> {
+    fn into_summary(self, context: &str, now_secs: u64) -> Result<SeriesSummary, ContractError> {
         let id = parse_series_id(self.id.or(self.video_id).or(self.series_id), context)?;
         let is_original = resolve_original_flag(self.is_original, self.badge.as_deref());
-        let is_new = resolve_new_flag(self.is_new, self.new_at);
+        let is_new = resolve_new_flag(self.is_new, self.new_at, now_secs);
         Ok(SeriesSummary {
             id,
             title: self.title.trim().to_owned(),
@@ -265,11 +273,13 @@ struct RawHomeData {
     banners: Vec<RawHomeBanner>,
     #[serde(default)]
     featured: Vec<RawVideoItem>,
+    #[serde(default)]
+    latest: Vec<RawVideoItem>,
     #[serde(default, alias = "category_recommendations")]
     cate_rec: Vec<RawCategoryRec>,
 }
 
-pub fn parse_home_feed(data: Value) -> Result<HomeFeed, ContractError> {
+pub fn parse_home_feed(data: Value, now_secs: u64) -> Result<HomeFeed, ContractError> {
     let raw: RawHomeData = decode_data(data, "首页聚合")?;
     let banners = raw
         .banners
@@ -291,7 +301,13 @@ pub fn parse_home_feed(data: Value) -> Result<HomeFeed, ContractError> {
     let featured = raw
         .featured
         .into_iter()
-        .map(|item| item.into_summary("首页推荐"))
+        .map(|item| item.into_summary("首页推荐", now_secs))
+        .collect::<Result<Vec<_>, ContractError>>()?;
+
+    let latest = raw
+        .latest
+        .into_iter()
+        .map(|item| item.into_summary("首页最近更新", now_secs))
         .collect::<Result<Vec<_>, ContractError>>()?;
 
     let category_recommendations = raw
@@ -301,7 +317,7 @@ pub fn parse_home_feed(data: Value) -> Result<HomeFeed, ContractError> {
             let items = rec
                 .videos
                 .into_iter()
-                .map(|item| item.into_summary("分类推荐"))
+                .map(|item| item.into_summary("分类推荐", now_secs))
                 .collect::<Result<Vec<_>, ContractError>>()?;
             Ok(CategoryRecommendation {
                 category_id: rec.cate_id,
@@ -314,16 +330,16 @@ pub fn parse_home_feed(data: Value) -> Result<HomeFeed, ContractError> {
     Ok(HomeFeed {
         banners,
         featured,
-        latest: Vec::new(),
+        latest,
         category_recommendations,
     })
 }
 
-pub fn parse_home_latest(data: Value) -> Result<Vec<SeriesSummary>, ContractError> {
+pub fn parse_home_latest(data: Value, now_secs: u64) -> Result<Vec<SeriesSummary>, ContractError> {
     let raw: RawPagedVideosData = decode_data(data, "首页最近更新")?;
     raw.items
         .into_iter()
-        .map(|item| item.into_summary("首页最近更新"))
+        .map(|item| item.into_summary("首页最近更新", now_secs))
         .collect()
 }
 
@@ -474,12 +490,13 @@ pub fn parse_paged_series(
     data: Value,
     request_page: PageRequest,
     context: &str,
+    now_secs: u64,
 ) -> Result<PagedResult<SeriesSummary>, ContractError> {
     let raw: RawPagedVideosData = decode_data(data, context)?;
     let items = raw
         .items
         .into_iter()
-        .map(|item| item.into_summary(context))
+        .map(|item| item.into_summary(context, now_secs))
         .collect::<Result<Vec<_>, ContractError>>()?;
     let pagination = build_page_info(raw.pagination, raw.total, request_page, items.len());
     Ok(PagedResult { items, pagination })
@@ -571,6 +588,7 @@ pub fn parse_ranking(
     data: Value,
     kind: RankingKind,
     request_page: PageRequest,
+    now_secs: u64,
 ) -> Result<PagedResult<RankingEntry>, ContractError> {
     let raw: RawRankingData = decode_data(data, "榜单")?;
     let page_offset = request_page
@@ -599,7 +617,7 @@ pub fn parse_ranking(
                 page_offset.saturating_add(pos).saturating_add(1)
             });
             let is_original = resolve_original_flag(item.is_original, item.badge.as_deref());
-            let is_new = resolve_new_flag(item.is_new, item.new_at);
+            let is_new = resolve_new_flag(item.is_new, item.new_at, now_secs);
             let series = SeriesSummary {
                 id,
                 title: item.title.trim().to_owned(),
@@ -639,12 +657,15 @@ struct RawSearchSuggestData {
     tags: Vec<String>,
 }
 
-pub fn parse_search_suggestions(data: Value) -> Result<SearchSuggestion, ContractError> {
+pub fn parse_search_suggestions(
+    data: Value,
+    now_secs: u64,
+) -> Result<SearchSuggestion, ContractError> {
     let raw: RawSearchSuggestData = decode_data(data, "搜索联想")?;
     let series = raw
         .content
         .into_iter()
-        .map(|item| item.into_summary("搜索联想"))
+        .map(|item| item.into_summary("搜索联想", now_secs))
         .collect::<Result<Vec<_>, ContractError>>()?;
     let phrases = raw
         .phrases

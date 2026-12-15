@@ -130,7 +130,8 @@ fn parses_series_detail_with_aliases_and_status_flags() {
         }
     });
 
-    let detail = parse_series_detail(series_id, &payload).expect("detail should parse");
+    let detail =
+        parse_series_detail(series_id, &payload, 1_700_000_000).expect("detail should parse");
     assert_eq!(detail.summary.id, series_id);
     assert_eq!(detail.summary.description, "古风短剧");
     assert_eq!(detail.summary.cover_url, "/covers/42.enc");
@@ -169,7 +170,8 @@ fn falls_back_to_episode_list_when_upstream_reports_zero_totals() {
         }
     });
 
-    let detail = parse_series_detail(series_id, &payload).expect("detail should parse");
+    let detail =
+        parse_series_detail(series_id, &payload, 1_700_000_000).expect("detail should parse");
     assert_eq!(detail.total_episodes, 3);
     assert_eq!(detail.summary.episode_count, 3);
 }
@@ -178,7 +180,8 @@ fn falls_back_to_episode_list_when_upstream_reports_zero_totals() {
 fn rejects_series_detail_without_data_or_zero_episode() {
     let series_id = SeriesId::try_from(7).expect("series 7");
     let missing_data = json!({ "status": 1 });
-    let err = parse_series_detail(series_id, &missing_data).expect_err("missing data");
+    let err =
+        parse_series_detail(series_id, &missing_data, 1_700_000_000).expect_err("missing data");
     assert!(matches!(err, PortError::UpstreamRejected { .. }));
 
     let bad_ep = json!({
@@ -188,7 +191,7 @@ fn rejects_series_detail_without_data_or_zero_episode() {
             "episodes": [{ "ep_num": 0 }]
         }
     });
-    let err = parse_series_detail(series_id, &bad_ep).expect_err("ep 0 should fail");
+    let err = parse_series_detail(series_id, &bad_ep, 1_700_000_000).expect_err("ep 0 should fail");
     assert!(matches!(err, PortError::UpstreamRejected { .. }));
 }
 

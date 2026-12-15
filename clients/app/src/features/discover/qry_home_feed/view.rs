@@ -46,7 +46,7 @@ pub fn home_feed_view(
                             .categories
                             .iter()
                             .find(|c| c.id == rec.category_id)
-                            .map_or_else(|| "duanju".to_owned(), |c| c.route.clone());
+                            .map_or_else(|| "ai-duanju".to_owned(), |c| c.route.clone());
                         (rec.category_id, rec.category_name.clone(), route)
                     })
                     .collect::<Vec<_>>()
