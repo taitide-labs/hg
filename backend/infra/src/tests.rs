@@ -208,7 +208,7 @@ fn cover_url_resolution_webp_routing_and_renewal_eligibility() {
 
     assert_eq!(
         parse_renewable_cover_auth_expiry(
-            "https://pic.hfdqcn.cn/upload_01/a.jpg?auth_key=1797356731-0-0-b570e8dd569b6d969c1d6060bb9321fb"
+            "https://pic.hfdqcn.cn/upload_01/a.jpg?auth_key=1797356731-0-0-00000000000000000000000000000000"
         ),
         Some(1_797_356_731)
     );
