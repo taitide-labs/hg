@@ -26,7 +26,7 @@ use hg_gateway::contract::{AppGateway, GatewayFuture};
 use hg_gateway::mock::MockGateway;
 use nsh_core::prelude::*;
 use nsh_engine::{ColorScheme, EngineConfig, Environment, Os, Points, Size};
-use nsh_testing::Headless;
+use nsh_testing::{Headless, windowed_root_with};
 
 use super::super::store;
 use super::command::{
@@ -562,9 +562,7 @@ fn start_harness(gw: Arc<TestGateway>) -> Headless {
             color_scheme: ColorScheme::Light,
             ..Environment::default()
         },
-        ..EngineConfig::new(nsh_core::element::Root::new::<PlaybackHarness>(move || {
-            props.clone()
-        }))
+        ..EngineConfig::new(windowed_root_with::<PlaybackHarness>(move || props.clone()))
     })
     .unwrap();
     app.wait_for("ep=1").unwrap();
@@ -825,9 +823,9 @@ fn progress_ticks_do_not_reset_auto_hide_or_teardown_popovers_and_feed() {
             color_scheme: ColorScheme::Dark,
             ..Environment::default()
         },
-        ..EngineConfig::new(nsh_core::element::Root::new::<PlayerViewTickHarness>(
-            move || props.clone(),
-        ))
+        ..EngineConfig::new(windowed_root_with::<PlayerViewTickHarness>(move || {
+            props.clone()
+        }))
     })
     .unwrap();
 

@@ -11,7 +11,9 @@ use crate::ui::button::{
 };
 use crate::ui::controls::{mobile_nav_drawer, sidebar_resize_handle, sidebar_toggle_button};
 use crate::ui::icons::IconKind;
-use crate::ui::platform::{desktop_title_bar, is_desktop, observe_window_placement};
+use crate::ui::platform::{
+    bind_window_fullscreen, desktop_title_bar, is_desktop, observe_window_placement,
+};
 use crate::ui::surface::separator;
 use crate::ui::token;
 
@@ -100,6 +102,7 @@ fn toggle_and_persist_sidebar(owner: Owner) {
 }
 
 pub fn app_shell() -> impl IntoElement {
+    bind_window_fullscreen(nav::is_chrome_fullscreen);
     observe_window_placement(
         nav::is_chrome_fullscreen,
         settings::cmd_playback_pref::handler::persist_window_placement,

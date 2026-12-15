@@ -8,7 +8,7 @@ use nsh_core::geometry::Bounds;
 use nsh_core::prelude::*;
 use nsh_core::{EventKind, EventPayload, Points, Size, ViewKind};
 use nsh_engine::{Clock, ColorScheme, EngineConfig, Environment, Os};
-use nsh_testing::Headless;
+use nsh_testing::{Headless, windowed_root_with};
 use parking_lot::Mutex;
 
 pub(crate) const DESKTOP_VIEWPORT: Size<Points> = Size::new(Points(1240.0), Points(800.0));
@@ -156,7 +156,7 @@ where
 {
     let gateway: Arc<dyn AppGateway> = gw;
     let builder: PageBuilder = Arc::new(move || build().into_element());
-    let root = nsh_core::element::Root::new::<PageHarness>(move || PageHarnessProps {
+    let root = windowed_root_with::<PageHarness>(move || PageHarnessProps {
         gateway: Arc::clone(&gateway),
         builder: Arc::clone(&builder),
     });

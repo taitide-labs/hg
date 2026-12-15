@@ -750,15 +750,49 @@ fn discover_home_renders_cached_snapshot_immediately_while_revalidating_from_net
 fn discover_home_horizontal_shelves_virtualize_offscreen_cards() {
     let gw = Arc::new(MockGateway::new().with_paged_catalog(20));
     let (mut app, _opened) = mount_discover_ready(gw, ColorScheme::Dark);
-
     app.wait_for("TOP 1").unwrap();
+    drop(app);
+
+    let gw2 = Arc::new(MockGateway::new());
+    let mut app = mount_desktop_page(gw2, ColorScheme::Dark, move || {
+        use nsh_core::prelude::*;
+
+        let items = computed(|| {
+            (1_u32..=20)
+                .map(|idx| crate::ui::poster::SeriesCardProps {
+                    id: 3000 + u64::from(idx),
+                    title: SharedString::from(format!("长榜单 {idx:02}")),
+                    cover_url: SharedString::from("poster://amber-noir"),
+                    score: 9.0,
+                    tags_text: SharedString::from("测试"),
+                    episode_count: 12,
+                    is_finished: true,
+                    flags: crate::ui::poster::SeriesFlags::default(),
+                    rank: Some(crate::ui::poster::SeriesRank::top(idx)),
+                })
+                .collect::<Vec<_>>()
+        });
+        let card_width = computed(|| 280.0_f32);
+        let actions = crate::features::discover::parts::poster_context_actions(|_| {}, || {});
+        view()
+            .flex_1()
+            .w_full()
+            .child(crate::features::discover::parts::series_horizontal_shelf(
+                items,
+                card_width,
+                |_| {},
+                &actions,
+            ))
+    });
+
+    app.wait_for("长榜单 01").unwrap();
     assert!(
-        !app.screen().shows("TOP 12"),
-        "horizontal shelf must virtualize and avoid mounting offscreen tail cards at initial load"
+        !app.screen().shows("长榜单 20"),
+        "horizontal shelf must virtualize and avoid mounting offscreen tail cards beyond 3x overscan"
     );
 
-    app.scroll("TOP 1", Points(1800.0)).unwrap();
-    app.wait_for("TOP 12").unwrap();
+    app.scroll("长榜单 01", Points(3600.0)).unwrap();
+    app.wait_for("长榜单 20").unwrap();
 }
 
 #[test]

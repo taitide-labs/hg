@@ -277,7 +277,7 @@ pub fn series_horizontal_shelf(
     context_actions: &PosterContextActions,
 ) -> impl IntoElement {
     let actions = context_actions.clone();
-    virtual_list(
+    list(
         move || items.with(Vec::len),
         move |at: Position| {
             let item = computed(move || items.with(|list| list.get(at.index()).cloned()));
@@ -314,7 +314,7 @@ pub fn virtual_series_grid(
     item_at: impl Fn(usize) -> Option<SeriesCardProps> + Copy + 'static,
     columns: impl Fn() -> u32 + Copy + 'static,
     callbacks: VirtualGridCallbacks,
-) -> VirtualList {
+) -> List {
     let gap = if is_desktop() {
         DESKTOP_GRID_GAP
     } else {
@@ -327,7 +327,7 @@ pub fn virtual_series_grid(
     let on_load_more = callbacks.on_load_more;
     let empty_view = callbacks.empty_view;
 
-    virtual_list(count, move |at: Position| {
+    list(count, move |at: Position| {
         let item = computed(move || item_at(at.index()));
         let on_open = Rc::clone(&on_open_series);
         series_card_reactive(

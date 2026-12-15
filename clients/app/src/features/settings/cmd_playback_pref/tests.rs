@@ -6,8 +6,8 @@ use hg_contracts::viewing::{AppAppearance, PlaybackPreference};
 use hg_gateway::contract::AppGateway;
 use hg_gateway::mock::MockGateway;
 use nsh_core::prelude::*;
-use nsh_engine::{ColorScheme, EngineConfig, Environment, Os, Points, Root, Size};
-use nsh_testing::Headless;
+use nsh_engine::{ColorScheme, EngineConfig, Environment, Os, Points, Size};
+use nsh_testing::{Headless, windowed_root};
 
 use super::command::{
     AppearanceOption, clamp_sidebar_width, normalize_rate_hundredths, with_appearance,
@@ -92,7 +92,7 @@ fn profile_and_default_rate_persist_through_gateway() {
             color_scheme: ColorScheme::Dark,
             ..Environment::default()
         },
-        ..EngineConfig::new(Root::of::<PersistHost>())
+        ..EngineConfig::new(windowed_root::<PersistHost>())
     })
     .unwrap();
 
@@ -121,7 +121,7 @@ fn failed_initial_load_shows_retry_and_recovers() {
             color_scheme: ColorScheme::Light,
             ..Environment::default()
         },
-        ..EngineConfig::new(Root::of::<RetryHost>())
+        ..EngineConfig::new(windowed_root::<RetryHost>())
     })
     .unwrap();
 
