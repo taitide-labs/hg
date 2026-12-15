@@ -16,8 +16,8 @@ concurrency:
 
 jobs:
   plan:
-    name: Path Filter
-    runs-on: ubuntu-24.04
+    name: Plan Checks
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -62,7 +62,7 @@ jobs:
     name: Docs Checks
     needs: plan
     if: ${{ github.event_name == 'pull_request' && needs.plan.outputs.release_pr != 'true' && (needs.plan.outputs.docs == 'true' || needs.plan.outputs.code == 'true') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -70,18 +70,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           install_args: --locked
           cache_save: false
       - name: Run docs checks
-        run: hk check --all -q -n -p docs
+        run: hk check --all -q -n -p docs --github-annotations
 
   checks:
     name: Checks
     needs: plan
     if: ${{ github.event_name == 'merge_group' && needs.plan.outputs.code == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       CARGO_INCREMENTAL: 0
@@ -96,7 +96,7 @@ jobs:
         id: rustup
         background: true
         run: rustup install --profile minimal
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           install_args: --locked
           cache_save: false
@@ -107,13 +107,13 @@ jobs:
           cache: ci-checks
           save: "false"
       - name: Run code checks
-        run: hk check --all -q -n -p code
+        run: hk check --all -q -n -p code --github-annotations
 
   security:
     name: Security
     needs: plan
     if: ${{ (github.event_name == 'pull_request' && needs.plan.outputs.release_pr != 'true') || needs.plan.outputs.deps == 'true' || needs.plan.outputs.workflows == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -122,13 +122,13 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name != 'pull_request' && 1 || 0 }}
           persist-credentials: false
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           install_args: --locked
           cache_save: false
       - name: Audit workflows
         if: ${{ needs.plan.outputs.workflows == 'true' }}
-        run: hk check --all -q -n -p security
+        run: hk check --all -q -n -p security --github-annotations
       - name: Scan PR commits for leaked secrets
         if: ${{ github.event_name == 'pull_request' }}
         run: |
@@ -148,7 +148,7 @@ jobs:
     name: Merge Gate
     needs: [plan, docs, checks, security]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - name: Verify required checks

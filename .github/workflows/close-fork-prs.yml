@@ -15,7 +15,7 @@ jobs:
   close-external-pr:
     name: Close External Fork PR
     if: ${{ github.event.pull_request.head.repo.fork == true }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       pull-requests: write # Close external fork PRs and post polite notice

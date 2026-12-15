@@ -1,7 +1,7 @@
 use nsh_core::prelude::*;
 use nsh_core::{EventKind, EventPayload, PayloadValue, ViewKind};
 use nsh_engine::EngineConfig;
-use nsh_testing::Headless;
+use nsh_testing::{Headless, windowed_root};
 
 use super::{VideoSurfaceState, nsh_video_surface};
 
@@ -55,7 +55,7 @@ fn VideoSurfaceHarness() -> impl IntoElement {
 
 #[test]
 fn nsh_video_surface_remounts_across_source_transitions_and_dispatches_callbacks() {
-    let root = nsh_core::element::Root::new::<VideoSurfaceHarness>(Default::default);
+    let root = windowed_root::<VideoSurfaceHarness>();
     let mut app = Headless::start(EngineConfig::new(root)).unwrap();
     app.wait_for("清空视频源").unwrap();
 

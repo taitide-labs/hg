@@ -11,7 +11,7 @@ use hg_gateway::mock::MockGateway;
 use nsh_core::geometry::point;
 use nsh_core::prelude::stored;
 use nsh_engine::{ColorScheme, Points};
-use nsh_testing::Headless;
+use nsh_testing::{DragOptions, Headless};
 
 use crate::pages::player::page::player_page;
 use crate::pages::tests::{
@@ -327,8 +327,12 @@ fn scrub_slider_drags_and_seeks_in_overlay() {
     emit_video_progress(&mut app, 10, 120);
     app.wait_for("text:/00:10 \\/ 02:00/").unwrap();
 
-    app.drag("播放进度", point(Points(120.0), Points(0.0)))
-        .unwrap();
+    app.drag(
+        "播放进度",
+        point(Points(120.0), Points(0.0)),
+        DragOptions::default(),
+    )
+    .unwrap();
     assert!(!app.screen().shows("00:10 / 02:00"));
 
     emit_video_progress(&mut app, 10, 120);

@@ -8,6 +8,7 @@ use hg_gateway::mock::MockGateway;
 use nsh_core::desktop::{WindowMode, WindowPlacement, WindowState};
 use nsh_core::prelude::{Bounds, Points, Size, point, px};
 use nsh_engine::ColorScheme;
+use nsh_testing::DragOptions;
 
 use crate::support::{
     DESKTOP_VIEWPORT, MOBILE_VIEWPORT, assert_left_of, assert_visible_in_viewport, node_bounds,
@@ -53,8 +54,12 @@ fn desktop_sidebar_collapse_and_drag_resize_update_layout_and_persist() {
     let mut app = start_desktop_on_home(Arc::clone(&gw), ColorScheme::Light);
 
     let content_x_before = node_bounds(&app, "最近更新").origin.x.0;
-    app.drag("label:调整侧边栏宽度", point(px(52.0), px(0.0)))
-        .unwrap();
+    app.drag(
+        "label:调整侧边栏宽度",
+        point(px(52.0), px(0.0)),
+        DragOptions::default(),
+    )
+    .unwrap();
     let resized = gw.snapshot_preference();
     assert_eq!(resized.sidebar_width, 260);
     assert!(!resized.sidebar_collapsed);
@@ -182,6 +187,7 @@ fn mobile_uses_slide_out_drawer_quick_search_and_android_back_without_bottom_bar
 fn desktop_window_placement_persists_fullscreen_and_restores_on_startup() {
     let gw = Arc::new(MockGateway::new());
     let mut app = start_desktop_on_home(Arc::clone(&gw), ColorScheme::Dark);
+    app.wait(Duration::from_millis(50)).unwrap();
 
     let fullscreen_state = WindowState::new(
         Bounds::new(point(px(0.0), px(0.0)), Size::new(px(1920.0), px(1080.0))),
@@ -190,10 +196,29 @@ fn desktop_window_placement_persists_fullscreen_and_restores_on_startup() {
             Bounds::new(point(px(120.0), px(80.0)), Size::new(px(1440.0), px(900.0))),
         ),
     );
-    app.set_environment("main", |env| {
-        env.window_state = Some(fullscreen_state);
-    })
-    .unwrap();
+    let window_node = app
+        .screen()
+        .commands()
+        .iter()
+        .find_map(|(id, cmd)| {
+            let nsh_core::Command::Desktop(desktop) = cmd else {
+                return None;
+            };
+            matches!(
+                &**desktop,
+                nsh_core::desktop::DesktopCommand::OpenWindow(open) if open.options.id == "main"
+            )
+            .then_some(*id)
+        })
+        .expect("main window OpenWindow node");
+    app.engine().control().dispatch_event(
+        window_node,
+        nsh_core::EventKind::Window,
+        nsh_core::EventPayload::Window(Box::new(nsh_core::desktop::WindowEvent::State(Box::new(
+            fullscreen_state,
+        )))),
+    );
+    app.wait(Duration::from_millis(50)).unwrap();
     app.wait_until(
         "fullscreen window placement persisted",
         Duration::from_secs(2),
@@ -229,18 +254,18 @@ fn desktop_window_resize_debounces_before_persisting_latest_bounds() {
     let mut app = start_desktop_with_manual_clock(Arc::clone(&gw), ColorScheme::Dark);
     app.wait_for("最近更新").unwrap();
 
+    let origin = app
+        .window_state("main")
+        .unwrap()
+        .expect("main window state")
+        .placement
+        .bounds
+        .origin;
+    let origin_x = origin.x.0.round() as i32;
+    let origin_y = origin.y.0.round() as i32;
+
     for (w, h) in [(1320.0, 820.0), (1380.0, 860.0), (1440.0, 900.0)] {
-        let state = WindowState::new(
-            Bounds::new(point(px(60.0), px(40.0)), Size::new(px(w), px(h))),
-            WindowPlacement::new(
-                WindowMode::Normal,
-                Bounds::new(point(px(60.0), px(40.0)), Size::new(px(w), px(h))),
-            ),
-        );
-        app.set_environment("main", |env| {
-            env.window_state = Some(state);
-        })
-        .unwrap();
+        app.set_viewport(Size::new(px(w), px(h))).unwrap();
         app.run_for(Duration::from_millis(20)).unwrap();
     }
 
@@ -248,8 +273,8 @@ fn desktop_window_resize_debounces_before_persisting_latest_bounds() {
         gw.snapshot_preference().window_placement,
         Some(WindowPlacementPref {
             mode: WindowPlacementMode::Normal,
-            x: 60,
-            y: 40,
+            x: origin_x,
+            y: origin_y,
             width: 1440,
             height: 900,
         }),
@@ -264,8 +289,8 @@ fn desktop_window_resize_debounces_before_persisting_latest_bounds() {
             gw.snapshot_preference().window_placement
                 == Some(WindowPlacementPref {
                     mode: WindowPlacementMode::Normal,
-                    x: 60,
-                    y: 40,
+                    x: origin_x,
+                    y: origin_y,
                     width: 1440,
                     height: 900,
                 })

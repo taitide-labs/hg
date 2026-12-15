@@ -7,6 +7,7 @@ pub mod ui;
 use std::sync::Arc;
 
 use hg_gateway::contract::AppGateway;
+use nsh_core::element::desktop::window as app_window;
 use nsh_core::prelude::*;
 
 #[native_module("hg/native")]
@@ -28,11 +29,13 @@ fn native_components_windows(components: &nsh_platform_windows::Components) {
 
 #[component]
 pub fn App() -> impl IntoElement {
-    app::init::initialize_default();
-    view()
-        .flex_1()
-        .bg(ui::token::bg)
-        .child(app::shell::app_shell())
+    app_window().id("main").content(|| {
+        app::init::initialize_default();
+        view()
+            .flex_1()
+            .bg(ui::token::bg)
+            .child(app::shell::app_shell())
+    })
 }
 
 #[derive(Clone)]
@@ -79,11 +82,14 @@ impl nsh_core::element::Component for InjectedApp {
     type Event = nsh_core::element::NoEvent;
 
     fn view(props: Self::Props, _cx: Scope<Self::Event>) -> impl IntoElement {
-        app::init::initialize_with_gateway(props.0);
-        view()
-            .flex_1()
-            .bg(ui::token::bg)
-            .child(app::shell::app_shell())
+        let gw = Arc::clone(&props.0);
+        app_window().id("main").content(move || {
+            app::init::initialize_with_gateway(Arc::clone(&gw));
+            view()
+                .flex_1()
+                .bg(ui::token::bg)
+                .child(app::shell::app_shell())
+        })
     }
 }
 

@@ -5,8 +5,8 @@ use hg_contracts::viewing::StorageOverview;
 use hg_gateway::contract::AppGateway;
 use hg_gateway::mock::MockGateway;
 use nsh_core::prelude::*;
-use nsh_engine::{ColorScheme, EngineConfig, Environment, Os, Points, Root, Size};
-use nsh_testing::Headless;
+use nsh_engine::{ColorScheme, EngineConfig, Environment, Os, Points, Size};
+use nsh_testing::{Headless, windowed_root};
 
 use super::command::{can_trigger_clear, zeroed_cache_overview};
 use super::view::clear_cache_button;
@@ -68,7 +68,7 @@ fn clearing_cache_zeroes_both_caches_in_gateway_without_touching_offline_library
             color_scheme: ColorScheme::Light,
             ..Environment::default()
         },
-        ..EngineConfig::new(Root::of::<ClearHost>())
+        ..EngineConfig::new(windowed_root::<ClearHost>())
     })
     .unwrap();
 
@@ -93,7 +93,7 @@ fn failed_cache_clear_shows_error_message() {
             color_scheme: ColorScheme::Dark,
             ..Environment::default()
         },
-        ..EngineConfig::new(Root::of::<FailHost>())
+        ..EngineConfig::new(windowed_root::<FailHost>())
     })
     .unwrap();
 

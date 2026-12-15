@@ -1,8 +1,6 @@
 use hg_contracts::ids::{EpisodeNumber, SeriesId};
 use nsh_core::prelude::*;
 
-use crate::ui::platform;
-
 pub const SIDEBAR_MIN_WIDTH: f32 = 160.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 320.0;
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 208.0;
@@ -184,7 +182,6 @@ pub fn set_chrome_fullscreen(fullscreen: bool) {
     let sig = fullscreen_signal();
     if sig.with_untracked(|f| f.0) != fullscreen {
         sig.set(ChromeFullscreen(fullscreen));
-        platform::set_window_fullscreen(fullscreen);
     }
 }
 

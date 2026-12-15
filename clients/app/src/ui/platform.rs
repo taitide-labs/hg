@@ -6,7 +6,7 @@ use hg_contracts::viewing::{WindowPlacementMode, WindowPlacementPref};
 use nsh_core::desktop::{
     TitleBarOptions, TitleBarStyle, WindowAttributes, WindowMode, WindowPlacement,
 };
-use nsh_core::element::desktop::{current_window, title_bar};
+use nsh_core::element::desktop::{WindowRef, current_window, title_bar};
 use nsh_core::prelude::*;
 
 use crate::ui::token;
@@ -32,7 +32,7 @@ const fn from_nsh_window_mode(mode: WindowMode) -> WindowPlacementMode {
     }
 }
 
-pub fn restore_window_placement(placement: WindowPlacementPref) {
+pub fn restore_window_placement_on(win: &WindowRef, placement: WindowPlacementPref) {
     if !is_desktop() {
         return;
     }
@@ -45,7 +45,7 @@ pub fn restore_window_placement(placement: WindowPlacementPref) {
             px(f32::from(placement.height)),
         ),
     );
-    current_window().set_placement(WindowPlacement::new(mode, bounds));
+    win.set_placement(WindowPlacement::new(mode, bounds));
 }
 
 pub fn observe_window_placement(
@@ -125,7 +125,22 @@ pub fn is_desktop() -> bool {
     matches!(platform_name(), "macos" | "windows" | "linux")
 }
 
-pub fn set_window_fullscreen(fullscreen: bool) {
+pub fn bind_window_fullscreen(is_fullscreen: impl Fn() -> bool + 'static) {
+    if !is_desktop() {
+        return;
+    }
+    let win = current_window();
+    let prev = Cell::new(false);
+    effect(move || {
+        let next = is_fullscreen();
+        if prev.get() != next {
+            prev.set(next);
+            set_window_fullscreen_on(&win, next);
+        }
+    });
+}
+
+pub fn set_window_fullscreen_on(win: &WindowRef, fullscreen: bool) {
     if !is_desktop() {
         return;
     }
@@ -134,7 +149,7 @@ pub fn set_window_fullscreen(fullscreen: bool) {
     } else {
         WindowMode::Normal
     };
-    current_window().set_mode(mode);
+    win.set_mode(mode);
 }
 
 pub fn configure_hidden_title_bar() {

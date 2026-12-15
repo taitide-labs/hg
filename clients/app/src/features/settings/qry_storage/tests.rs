@@ -5,8 +5,8 @@ use hg_contracts::viewing::StorageOverview;
 use hg_gateway::contract::AppGateway;
 use hg_gateway::mock::MockGateway;
 use nsh_core::prelude::*;
-use nsh_engine::{ColorScheme, EngineConfig, Environment, Os, Points, Root, Size};
-use nsh_testing::Headless;
+use nsh_engine::{ColorScheme, EngineConfig, Environment, Os, Points, Size};
+use nsh_testing::{Headless, windowed_root};
 
 use super::query::{cache_breakdown, cache_total_bytes, format_mb};
 use super::view::storage_section;
@@ -59,7 +59,7 @@ fn failed_storage_load_shows_retry_and_recovers() {
             color_scheme: ColorScheme::Dark,
             ..Environment::default()
         },
-        ..EngineConfig::new(Root::of::<RetryHost>())
+        ..EngineConfig::new(windowed_root::<RetryHost>())
     })
     .unwrap();
 
