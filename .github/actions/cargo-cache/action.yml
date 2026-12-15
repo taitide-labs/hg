@@ -24,14 +24,14 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Install huacnlee/cargo
+    - name: Setup cached Cargo
       shell: bash
       run: |
         set -euo pipefail
         mise install --locked "github:huacnlee/cargo"
         mise reshim
 
-    - name: Verify cargo and compute cache key
+    - name: Verify Cargo and compute cache key
       id: key
       shell: bash
       env:
