@@ -49,12 +49,12 @@ hyper-util = { version = "0.1", default-features = false, features = ["tokio", "
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 libc = "0.2"
 moka = { version = "0.12", default-features = false, features = ["future"] }
-nsh-base = { version = "0.6.1", default-features = false }
-nsh-core = { version = "0.6.1", default-features = false }
-nsh-engine = { version = "0.6.1", default-features = false }
-nsh-platform-macos = { version = "0.6.1", default-features = false }
-nsh-platform-windows = { version = "0.6.1", default-features = false }
-nsh-testing = { version = "0.6.1", default-features = false }
+nsh-base = { version = "0.8.0", default-features = false }
+nsh-core = { version = "0.8.0", default-features = false }
+nsh-engine = { version = "0.8.0", default-features = false }
+nsh-platform-macos = { version = "0.8.0", default-features = false }
+nsh-platform-windows = { version = "0.8.0", default-features = false }
+nsh-testing = { version = "0.8.0", default-features = false }
 p256 = { version = "0.14", default-features = false, features = ["ecdh", "arithmetic", "getrandom"] }
 parking_lot = "0.13"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "json", "stream", "gzip"] }
