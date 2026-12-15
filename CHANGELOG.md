@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.8](https://github.com/taitide-labs/hg/compare/v0.4.7...v0.4.8) (2026-12-15)
+
+
+### Bug Fixes
+
+* **infra:** 对齐新版上游协议并修复封面加载与播放链路 ([#124](https://github.com/taitide-labs/hg/issues/124)) ([01fd390](https://github.com/taitide-labs/hg/commit/01fd39060bc7f7ac846b632e32077189f2e38029))
+
 ## [0.4.7](https://github.com/taitide-labs/hg/compare/v0.4.6...v0.4.7) (2026-11-27)
 
 
