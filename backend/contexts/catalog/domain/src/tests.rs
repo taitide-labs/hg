@@ -112,7 +112,14 @@ fn parses_auth_key_timestamp_and_evaluates_expiry() {
 fn normalizes_relative_and_protocol_relative_cover_urls() {
     assert_eq!(
         resolve_cover_url("/img/a.jpg", DEFAULT_IMAGE_ORIGIN),
-        "https://pic.qnlycc.cn/img/a.jpg"
+        "https://pic.hfdqcn.cn/img/a.jpg"
+    );
+    assert_eq!(
+        resolve_cover_url(
+            "https://pic.qnlycc.cn/upload_01/a.jpg?auth_key=1",
+            DEFAULT_IMAGE_ORIGIN
+        ),
+        "https://pic.hfdqcn.cn/upload_01/a.jpg?auth_key=1"
     );
     assert_eq!(
         resolve_cover_url("//img.example.com/b.jpg", DEFAULT_IMAGE_ORIGIN),

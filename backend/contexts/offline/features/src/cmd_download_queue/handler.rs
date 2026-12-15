@@ -11,6 +11,7 @@ use hg_contracts::offline::{
 };
 use hg_infra::network::NetworkKind;
 use hg_infra::storage::StorageLayout;
+use hg_infra::v1_manifest::decode_v1_manifest;
 
 use crate::OfflineDeps;
 
@@ -297,9 +298,9 @@ async fn fetch_resolved_media_playlist(
         .fetch_bytes(playlist_url, cdn)
         .await
         .map_err(|err| classify_port_error(&err))?;
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| DownloadFailureReason::CorruptedSegment)?
-        .to_owned();
+    let raw_text =
+        std::str::from_utf8(&bytes).map_err(|_| DownloadFailureReason::CorruptedSegment)?;
+    let text = decode_v1_manifest(raw_text);
 
     if let Some(variant_url) = select_master_playlist_variant(&text, playlist_url)
         .map_err(|_| DownloadFailureReason::CorruptedSegment)?
@@ -309,9 +310,9 @@ async fn fetch_resolved_media_playlist(
             .fetch_bytes(&variant_url, cdn)
             .await
             .map_err(|err| classify_port_error(&err))?;
-        let sub_text = std::str::from_utf8(&sub_bytes)
-            .map_err(|_| DownloadFailureReason::CorruptedSegment)?
-            .to_owned();
+        let sub_raw =
+            std::str::from_utf8(&sub_bytes).map_err(|_| DownloadFailureReason::CorruptedSegment)?;
+        let sub_text = decode_v1_manifest(sub_raw);
         return Ok((sub_text, variant_url));
     }
 

@@ -82,7 +82,9 @@ fn parses_full_playback_ticket_with_auth_key_and_cdn_headers() {
                 "userAgent": "hg-player/1.0",
                 "authKey": "x-cdn-auth",
                 "authValue": "secret-token",
-                "app": 150
+                "app": 150,
+                "m3u8Enabled": true,
+                "otherEnabled": false
             },
             "streams": {
                 "hevc": "https://stream.example.com/101/2/hevc.m3u8?auth_key=1700000000-rand-0-abcd",
@@ -113,6 +115,8 @@ fn parses_full_playback_ticket_with_auth_key_and_cdn_headers() {
         Some("secret-token")
     );
     assert_eq!(ticket.cdn.cdn_app.as_deref(), Some("150"));
+    assert!(ticket.cdn.m3u8_enabled);
+    assert!(!ticket.cdn.other_enabled);
     assert_eq!(ticket.issued_at_epoch_secs, 1_700_000_000);
     assert_eq!(ticket.expires_at_epoch_secs, 1_700_001_800);
 }

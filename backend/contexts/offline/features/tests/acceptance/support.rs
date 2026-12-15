@@ -160,6 +160,8 @@ pub fn sample_cdn_headers() -> CdnAuthHeaders {
         auth_header_name: Some("x-cdn-auth".to_owned()),
         auth_header_value: Some("tok".to_owned()),
         cdn_app: Some("150".to_owned()),
+        m3u8_enabled: true,
+        other_enabled: true,
     }
 }
 

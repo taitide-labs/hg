@@ -142,9 +142,12 @@ struct RawRepliesData {
     total: Option<u64>,
 }
 
+const NEW_BADGE_WINDOW_SECS: u64 = 72 * 3600;
+
 pub fn parse_series_detail(
     requested_series_id: SeriesId,
     root: &Value,
+    now_secs: u64,
 ) -> Result<SeriesDetail, PortError> {
     let data = extract_data_object(root, "剧目详情")?;
     let raw: RawSeriesDetail =
@@ -179,7 +182,9 @@ pub fn parse_series_detail(
     let is_original =
         parse_flag(raw.is_original.as_ref()) || clean_optional_text(raw.badge).is_some();
     let is_hot = parse_flag(raw.is_hot.as_ref());
-    let is_new = parse_flag(raw.is_new.as_ref()) || raw.new_at.unwrap_or(0) > 0;
+    let new_at = raw.new_at.unwrap_or(0);
+    let is_new = parse_flag(raw.is_new.as_ref())
+        || (new_at > 0 && now_secs >= new_at && now_secs - new_at < NEW_BADGE_WINDOW_SECS);
 
     Ok(SeriesDetail {
         summary: SeriesSummary {

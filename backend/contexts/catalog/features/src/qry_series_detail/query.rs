@@ -33,7 +33,7 @@ pub async fn fetch_series_detail(
         .upstream
         .request_json(EdgeChannelScope::Dynamic, "GET", &path, None)
         .await?;
-    let detail = parser::parse_series_detail(series_id, &payload)?;
+    let detail = parser::parse_series_detail(series_id, &payload, now)?;
     deps.cache
         .write_json(&cache_key, &detail, now, SERIES_DETAIL_CACHE_TTL_SECS)
         .await

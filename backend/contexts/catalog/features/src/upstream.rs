@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use hg_backend_contracts::error::{PortError, PortFuture};
 use hg_infra::edge_crypto::{EdgeChannelScope, EdgeHttpClient};
 use serde_json::Value;
@@ -18,15 +20,23 @@ pub trait CatalogUpstream: Send + Sync {
         &'a self,
         cover_url: &'a str,
     ) -> PortFuture<'a, Result<Vec<u8>, PortError>>;
+
+    fn fetch_static_json<'a>(
+        &'a self,
+        path_with_query: &'a str,
+    ) -> PortFuture<'a, Result<Value, PortError>> {
+        let path = path_with_query.to_owned();
+        Box::pin(async move { Err(PortError::NotFound { resource: path }) })
+    }
 }
 
 pub struct EdgeCatalogUpstream {
-    client: EdgeHttpClient,
+    client: Arc<EdgeHttpClient>,
 }
 
 impl EdgeCatalogUpstream {
     #[must_use]
-    pub const fn new(client: EdgeHttpClient) -> Self {
+    pub const fn new(client: Arc<EdgeHttpClient>) -> Self {
         Self { client }
     }
 }
@@ -118,11 +128,24 @@ impl CatalogUpstream for EdgeCatalogUpstream {
         cover_url: &'a str,
     ) -> PortFuture<'a, Result<Vec<u8>, PortError>> {
         Box::pin(async move {
-            let resolved = hg_infra::edge_crypto::resolve_cover_url(cover_url);
             self.client
-                .fetch_raw_bytes(&resolved, None)
+                .fetch_raw_cover_bytes(cover_url)
                 .await
                 .map_err(PortError::from)
+        })
+    }
+
+    fn fetch_static_json<'a>(
+        &'a self,
+        path_with_query: &'a str,
+    ) -> PortFuture<'a, Result<Value, PortError>> {
+        Box::pin(async move {
+            let body = self
+                .client
+                .fetch_static_json(path_with_query)
+                .await
+                .map_err(PortError::from)?;
+            normalize_upstream_response(200, body, path_with_query)
         })
     }
 }

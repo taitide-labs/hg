@@ -1,23 +1,21 @@
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use aes::Aes128;
 use aes_gcm::aead::{Aead as _, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit as _, Nonce};
 use base64::Engine as _;
 use base64::engine::general_purpose::{
     STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD,
 };
-use cbc::cipher::block_padding::Pkcs7;
-use cbc::cipher::{BlockModeDecrypt as _, KeyIvInit as _};
 use hkdf::Hkdf;
 use p256::PublicKey;
 use p256::ecdh::EphemeralSecret;
 use p256::elliptic_curve::Generate as _;
 use p256::elliptic_curve::sec1::ToSec1Point as _;
-use reqwest::header::{HeaderMap, HeaderValue};
+use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::Sha256;
 use tokio::sync::Mutex;
 use url::Url;
@@ -25,26 +23,30 @@ use url::Url;
 use crate::clock::Clock;
 use crate::error::InfraError;
 
-pub const DEFAULT_IMAGE_ORIGIN: &str = "https://pic.qnlycc.cn";
+mod cover;
+mod direct;
+
+pub use cover::{
+    DEFAULT_IMAGE_ORIGIN, DEFAULT_WEBP_BASE, build_webp_candidate_url, decrypt_cover_bytes,
+    decrypt_cover_bytes_raw, fetch_and_decrypt_cover_bytes, fetch_cover_raw_bytes,
+    parse_renewable_cover_auth_expiry, resolve_cover_url, should_prefer_webp_candidate,
+    sniff_plain_image_mime, trim_webp_riff_padding,
+};
+pub use direct::{canonicalize_public_path, is_direct_public_get_eligible};
+
 pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
 pub const EDGE_PROTOCOL: &str = "dx150-edge-v1";
 const MAX_SEQUENCE: u32 = 16_384;
 const SESSION_REFRESH_MARGIN_SECS: i64 = 5;
 const MAX_HANDSHAKE_TTL_SECS: i64 = 600;
 const EXPECTED_SALT_LEN: usize = 32;
-const COVER_AES_KEY: [u8; 16] = *b"f5d965df75336270";
-const COVER_AES_IV: [u8; 16] = *b"97b60394abc2fbe1";
-const JPEG_MAGIC: [u8; 3] = [0xFF, 0xD8, 0xFF];
-const PNG_MAGIC: [u8; 4] = [0x89, 0x50, 0x4E, 0x47];
-const RIFF_MAGIC: [u8; 4] = [0x52, 0x49, 0x46, 0x46];
-
-type Aes128CbcDecryptor = cbc::Decryptor<Aes128>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EdgeChannelScope {
     Public,
     Dynamic,
     Playback,
+    User,
 }
 
 impl EdgeChannelScope {
@@ -54,6 +56,7 @@ impl EdgeChannelScope {
             Self::Public => "public",
             Self::Dynamic => "dynamic",
             Self::Playback => "playback",
+            Self::User => "user",
         }
     }
 
@@ -63,6 +66,7 @@ impl EdgeChannelScope {
             Self::Public => "/api/public/request",
             Self::Dynamic => "/api/dynamic/request",
             Self::Playback => "/api/playback/request",
+            Self::User => "/api/user/request",
         }
     }
 }
@@ -158,18 +162,6 @@ struct EdgeErrorPayload {
     error: Option<String>,
 }
 
-pub fn decrypt_cover_bytes(raw: &[u8]) -> Result<Vec<u8>, InfraError> {
-    if raw.starts_with(&JPEG_MAGIC) || raw.starts_with(&PNG_MAGIC) || raw.starts_with(&RIFF_MAGIC) {
-        return Ok(raw.to_vec());
-    }
-
-    Aes128CbcDecryptor::new(&COVER_AES_KEY.into(), &COVER_AES_IV.into())
-        .decrypt_padded_vec::<Pkcs7>(raw)
-        .map_err(|_| InfraError::Crypto {
-            detail: "封面 AES-128-CBC 解密或 PKCS7 去填充失败".to_owned(),
-        })
-}
-
 pub fn derive_session_keys(
     shared_secret: &[u8],
     salt: &[u8],
@@ -255,46 +247,6 @@ pub fn decrypt_envelope_payload(
         })
 }
 
-#[must_use]
-pub fn canonicalize_public_path(path_with_query: &str) -> String {
-    let Some((path, query)) = path_with_query.split_once('?') else {
-        return path_with_query.to_owned();
-    };
-
-    let mut pairs: Vec<(&str, &str)> = query
-        .split('&')
-        .filter(|part| !part.is_empty())
-        .map(|part| part.split_once('=').unwrap_or((part, "")))
-        .collect();
-    pairs.sort_unstable();
-
-    if pairs.is_empty() {
-        return path.to_owned();
-    }
-
-    let sorted = pairs
-        .into_iter()
-        .map(|(k, v)| {
-            if v.is_empty() {
-                k.to_owned()
-            } else {
-                format!("{k}={v}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("&");
-    format!("{path}?{sorted}")
-}
-
-#[must_use]
-pub fn resolve_cover_url(raw_url: &str) -> String {
-    if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
-        return raw_url.to_owned();
-    }
-    let trimmed = raw_url.trim_start_matches('/');
-    format!("{DEFAULT_IMAGE_ORIGIN}/{trimmed}")
-}
-
 pub struct EdgeHttpClient {
     http: reqwest::Client,
     base_url: Url,
@@ -303,6 +255,15 @@ pub struct EdgeHttpClient {
     public_session: Mutex<Option<EdgeSessionKeys>>,
     dynamic_session: Mutex<Option<EdgeSessionKeys>>,
     playback_session: Mutex<Option<EdgeSessionKeys>>,
+    user_session: Mutex<Option<EdgeSessionKeys>>,
+}
+
+impl fmt::Debug for EdgeHttpClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EdgeHttpClient")
+            .field("base_url", &self.base_url)
+            .finish()
+    }
 }
 
 impl EdgeHttpClient {
@@ -325,6 +286,7 @@ impl EdgeHttpClient {
             public_session: Mutex::new(None),
             dynamic_session: Mutex::new(None),
             playback_session: Mutex::new(None),
+            user_session: Mutex::new(None),
         })
     }
 
@@ -335,12 +297,16 @@ impl EdgeHttpClient {
         path_with_query: &str,
         body: Option<&Value>,
     ) -> Result<EdgeHttpResponse, InfraError> {
-        if scope == EdgeChannelScope::Public
-            && method.eq_ignore_ascii_case("GET")
-            && body.is_none()
-            && let Some(fast) = self.try_public_json_fast_path(path_with_query).await?
+        if scope == EdgeChannelScope::Public && method.eq_ignore_ascii_case("GET") && body.is_none()
         {
-            return Ok(fast);
+            if is_direct_public_get_eligible(method, path_with_query)
+                && let Some(direct) = self.try_direct_public_get(path_with_query).await?
+            {
+                return Ok(direct);
+            }
+            if let Some(fast) = self.try_public_json_fast_path(path_with_query).await? {
+                return Ok(fast);
+            }
         }
 
         self.request_encrypted_with_retry(scope, method, path_with_query, body)
@@ -352,24 +318,146 @@ impl EdgeHttpClient {
         url: &str,
         headers: Option<HeaderMap>,
     ) -> Result<Vec<u8>, InfraError> {
-        let mut req = self.http.get(url);
-        if let Some(map) = headers {
-            req = req.headers(map);
+        for attempt in 0..2_u8 {
+            let mut req = self.http.get(url);
+            if let Some(map) = &headers {
+                req = req.headers(map.clone());
+            }
+            match req.send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if !status.is_success() {
+                        return Err(InfraError::Protocol {
+                            detail: format!("拉取二进制资源返回状态码 {status}"),
+                        });
+                    }
+                    match resp.bytes().await {
+                        Ok(bytes) => return Ok(bytes.to_vec()),
+                        Err(_) if attempt == 0 => continue,
+                        Err(err) => return Err(InfraError::Http(err)),
+                    }
+                }
+                Err(_) if attempt == 0 => continue,
+                Err(err) => return Err(InfraError::Http(err)),
+            }
         }
-        let resp = req.send().await?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(InfraError::Protocol {
-                detail: format!("拉取二进制资源返回状态码 {status}"),
-            });
-        }
-        Ok(resp.bytes().await?.to_vec())
+        Err(InfraError::Protocol {
+            detail: "拉取二进制资源重试后仍失败".to_owned(),
+        })
+    }
+
+    pub async fn fetch_raw_cover_bytes(&self, cover_url: &str) -> Result<Vec<u8>, InfraError> {
+        let now_secs = self.clock.now_epoch_secs();
+        cover::fetch_cover_raw_bytes(&self.http, cover_url, now_secs, Some(self)).await
     }
 
     pub async fn fetch_decrypted_cover(&self, cover_url: &str) -> Result<Vec<u8>, InfraError> {
-        let resolved = resolve_cover_url(cover_url);
-        let raw = self.fetch_raw_bytes(&resolved, None).await?;
-        decrypt_cover_bytes(&raw)
+        let now_secs = self.clock.now_epoch_secs();
+        cover::fetch_and_decrypt_cover_bytes(&self.http, cover_url, now_secs, Some(self)).await
+    }
+
+    pub async fn fetch_static_json(&self, path_with_query: &str) -> Result<Value, InfraError> {
+        let url = self.join_url(path_with_query)?;
+        for attempt in 0..2_u8 {
+            let resp = match self
+                .http
+                .get(url.clone())
+                .header(ACCEPT, HeaderValue::from_static("application/json"))
+                .header(reqwest::header::REFERER, &self.referer)
+                .send()
+                .await
+            {
+                Ok(resp) => resp,
+                Err(_) if attempt == 0 => continue,
+                Err(err) => return Err(InfraError::Http(err)),
+            };
+            let status = resp.status();
+            if !status.is_success() {
+                return Err(InfraError::Protocol {
+                    detail: format!("静态 JSON 资源 {path_with_query} 返回状态码 {status}"),
+                });
+            }
+            let raw_text = match resp.text().await {
+                Ok(text) => text,
+                Err(_) if attempt == 0 => continue,
+                Err(err) => return Err(InfraError::Http(err)),
+            };
+            return serde_json::from_str(&raw_text).map_err(|err| InfraError::Protocol {
+                detail: format!("静态 JSON 解析失败: {err}"),
+            });
+        }
+        Err(InfraError::Protocol {
+            detail: "拉取静态 JSON 重试后仍失败".to_owned(),
+        })
+    }
+
+    pub async fn renew_cover_url(&self, signed_cover_url: &str) -> Result<String, InfraError> {
+        let payload = json!({ "url": signed_cover_url });
+        let resp = self
+            .request_json(
+                EdgeChannelScope::Dynamic,
+                "POST",
+                "/api/edge/image",
+                Some(&payload),
+            )
+            .await?;
+        if resp.status >= 400 {
+            return Err(InfraError::Protocol {
+                detail: format!("续签封面接口返回状态码 {}", resp.status),
+            });
+        }
+        resp.body
+            .get("url")
+            .or_else(|| resp.body.get("data").and_then(|d| d.get("url")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| InfraError::Protocol {
+                detail: "续签封面接口缺少有效 url 字段".to_owned(),
+            })
+    }
+
+    async fn try_direct_public_get(
+        &self,
+        path_with_query: &str,
+    ) -> Result<Option<EdgeHttpResponse>, InfraError> {
+        let url = self.join_url(path_with_query)?;
+        for attempt in 0..2_u8 {
+            let resp = match self
+                .http
+                .get(url.clone())
+                .header(ACCEPT, HeaderValue::from_static("application/json"))
+                .header(reqwest::header::REFERER, &self.referer)
+                .send()
+                .await
+            {
+                Ok(resp) => resp,
+                Err(_) if attempt == 0 => continue,
+                Err(err) => return Err(InfraError::Http(err)),
+            };
+
+            let status = resp.status().as_u16();
+            let is_json = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|ct| ct.contains("application/json"));
+            if !is_json || status == 403 || status == 426 {
+                return Ok(None);
+            }
+            let raw_text = match resp.text().await {
+                Ok(text) => text,
+                Err(_) if attempt == 0 => continue,
+                Err(err) => return Err(InfraError::Http(err)),
+            };
+            let body: Value =
+                serde_json::from_str(&raw_text).map_err(|err| InfraError::Protocol {
+                    detail: format!("公共直连 GET JSON 解析失败: {err}"),
+                })?;
+            return Ok(Some(EdgeHttpResponse { status, body }));
+        }
+        Ok(None)
     }
 
     async fn try_public_json_fast_path(
@@ -384,47 +472,60 @@ impl EdgeHttpClient {
             body: String::new(),
             content_type: "",
         };
-        let resp = self
-            .http
-            .post(url)
-            .header("X-HG-Public-JSON", HeaderValue::from_static("1"))
-            .header(reqwest::header::REFERER, &self.referer)
-            .json(&packet)
-            .send()
-            .await?;
+        for attempt in 0..2_u8 {
+            let resp = match self
+                .http
+                .post(url.clone())
+                .header("X-HG-Public-JSON", HeaderValue::from_static("1"))
+                .header(reqwest::header::REFERER, &self.referer)
+                .json(&packet)
+                .send()
+                .await
+            {
+                Ok(resp) => resp,
+                Err(_) if attempt == 0 => continue,
+                Err(err) => return Err(InfraError::Http(err)),
+            };
 
-        let status = resp.status().as_u16();
-        let has_public_header = resp
-            .headers()
-            .get("X-HG-Public-JSON")
-            .and_then(|v| v.to_str().ok())
-            == Some("1");
-        let is_json = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|ct| ct.contains("application/json"));
+            let status = resp.status().as_u16();
+            let has_public_header = resp
+                .headers()
+                .get("X-HG-Public-JSON")
+                .and_then(|v| v.to_str().ok())
+                == Some("1");
+            let is_json = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|ct| ct.contains("application/json"));
 
-        if !is_json || status == 426 || status == 403 {
-            return Ok(None);
+            if !is_json || status == 426 || status == 403 {
+                return Ok(None);
+            }
+
+            let raw_text = match resp.text().await {
+                Ok(text) => text,
+                Err(_) if attempt == 0 => continue,
+                Err(err) => return Err(InfraError::Http(err)),
+            };
+            if status == 400
+                && !has_public_header
+                && let Ok(err_payload) = serde_json::from_str::<EdgeErrorPayload>(&raw_text)
+                && matches!(
+                    err_payload.error.as_deref(),
+                    Some("invalid_request" | "unsupported_version")
+                )
+            {
+                return Ok(None);
+            }
+
+            let body: Value =
+                serde_json::from_str(&raw_text).map_err(|err| InfraError::Protocol {
+                    detail: format!("公共快路径 JSON 解析失败: {err}"),
+                })?;
+            return Ok(Some(EdgeHttpResponse { status, body }));
         }
-
-        let raw_text = resp.text().await?;
-        if status == 400
-            && !has_public_header
-            && let Ok(err_payload) = serde_json::from_str::<EdgeErrorPayload>(&raw_text)
-            && matches!(
-                err_payload.error.as_deref(),
-                Some("invalid_request" | "unsupported_version")
-            )
-        {
-            return Ok(None);
-        }
-
-        let body: Value = serde_json::from_str(&raw_text).map_err(|err| InfraError::Protocol {
-            detail: format!("公共快路径 JSON 解析失败: {err}"),
-        })?;
-        Ok(Some(EdgeHttpResponse { status, body }))
+        Ok(None)
     }
 
     async fn request_encrypted_with_retry(
@@ -434,6 +535,8 @@ impl EdgeHttpClient {
         path_with_query: &str,
         body: Option<&Value>,
     ) -> Result<EdgeHttpResponse, InfraError> {
+        let is_idempotent =
+            method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD");
         for attempt in 0..2_u8 {
             match self
                 .request_encrypted_once(scope, method, path_with_query, body)
@@ -445,6 +548,7 @@ impl EdgeHttpClient {
                 {
                     self.invalidate_session(scope).await;
                 }
+                Err(InfraError::Http(_)) if attempt == 0 && is_idempotent => {}
                 Err(err) => return Err(err),
             }
         }
@@ -581,6 +685,7 @@ impl EdgeHttpClient {
             EdgeChannelScope::Public => &self.public_session,
             EdgeChannelScope::Dynamic => &self.dynamic_session,
             EdgeChannelScope::Playback => &self.playback_session,
+            EdgeChannelScope::User => &self.user_session,
         }
     }
 
@@ -599,13 +704,29 @@ impl EdgeHttpClient {
         };
 
         let url = self.join_url(scope.endpoint_path())?;
-        let resp = self
-            .http
-            .post(url)
-            .header(reqwest::header::REFERER, &self.referer)
-            .json(&payload)
-            .send()
-            .await?;
+        let mut resp_opt = None;
+        for attempt in 0..2_u8 {
+            match self
+                .http
+                .post(url.clone())
+                .header(reqwest::header::REFERER, &self.referer)
+                .json(&payload)
+                .send()
+                .await
+            {
+                Ok(resp) => {
+                    resp_opt = Some(resp);
+                    break;
+                }
+                Err(_) if attempt == 0 => continue,
+                Err(err) => return Err(InfraError::Http(err)),
+            }
+        }
+        let Some(resp) = resp_opt else {
+            return Err(InfraError::Protocol {
+                detail: "边缘握手重试后仍失败".to_owned(),
+            });
+        };
         let status = resp.status();
         if !status.is_success() {
             return Err(InfraError::Protocol {

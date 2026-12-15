@@ -28,6 +28,10 @@ pub struct StreamEndpoints {
     pub preview: Option<String>,
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CdnAuthHeaders {
     pub referer: String,
@@ -35,6 +39,25 @@ pub struct CdnAuthHeaders {
     pub auth_header_name: Option<String>,
     pub auth_header_value: Option<String>,
     pub cdn_app: Option<String>,
+    #[serde(default = "default_true")]
+    pub m3u8_enabled: bool,
+    #[serde(default = "default_true")]
+    pub other_enabled: bool,
+}
+
+impl CdnAuthHeaders {
+    #[must_use]
+    pub fn should_attach_cdn_auth(&self, url: &str) -> bool {
+        let path = url.split(['?', '#']).next().unwrap_or_default();
+        let lower = path.to_ascii_lowercase();
+        if lower.ends_with(".m3u8") {
+            self.m3u8_enabled
+        } else if lower.ends_with(".ts") || lower.ends_with(".m4s") || lower.ends_with(".key") {
+            self.other_enabled
+        } else {
+            false
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

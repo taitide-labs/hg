@@ -1,8 +1,11 @@
 use std::sync::Arc;
 
 use aes::Aes128;
-use cbc::cipher::block_padding::Pkcs7;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use cbc::cipher::block_padding::NoPadding;
 use cbc::cipher::{BlockModeEncrypt as _, KeyIvInit as _};
+use hg_backend_contracts::catalog::CdnAuthHeaders;
 use hg_backend_contracts::viewing::PlaybackHaltPort as _;
 use hg_contracts::ids::{EpisodeKey, EpisodeNumber, SeriesId};
 use tempfile::tempdir;
@@ -10,11 +13,14 @@ use tempfile::tempdir;
 use crate::clock::{Clock as _, FixedClock};
 use crate::db::LocalDatabase;
 use crate::edge_crypto::{
-    EdgeChannelScope, build_aad, canonicalize_public_path, decrypt_cover_bytes,
-    decrypt_envelope_payload, derive_session_keys, encrypt_envelope_payload,
+    DEFAULT_IMAGE_ORIGIN, EdgeChannelScope, build_aad, build_webp_candidate_url,
+    canonicalize_public_path, decrypt_cover_bytes, decrypt_envelope_payload, derive_session_keys,
+    encrypt_envelope_payload, is_direct_public_get_eligible, parse_renewable_cover_auth_expiry,
+    resolve_cover_url, should_prefer_webp_candidate, sniff_plain_image_mime,
 };
 use crate::loopback_proxy::LoopbackProxyHandle;
 use crate::storage::StorageLayout;
+use crate::v1_manifest::{V1_KNOWN_PREFIX, decode_v1_manifest};
 
 type Aes128CbcEncryptor = cbc::Encryptor<Aes128>;
 
@@ -125,21 +131,140 @@ async fn storage_layout_physically_isolates_cache_from_offline_library() {
 }
 
 #[test]
-fn cover_decryption_passes_plain_images_and_decrypts_aes_cbc() {
-    let jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+fn cover_decryption_sniffs_safe_headers_and_decrypts_no_padding_with_riff_trim() {
+    let png = b"\x89PNG\r\n\x1a\n1234";
+    assert_eq!(sniff_plain_image_mime(png), Some("image/png"));
     assert_eq!(
-        decrypt_cover_bytes(&jpeg).expect("plain jpeg should pass through"),
-        jpeg
+        decrypt_cover_bytes(png).expect("plain png should pass through"),
+        png
     );
+
+    let gif = b"GIF89a123456";
+    assert_eq!(sniff_plain_image_mime(gif), Some("image/gif"));
+
+    let jpeg_like = [0xFF_u8, 0xD8, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    assert_eq!(sniff_plain_image_mime(&jpeg_like), None);
 
     let key: [u8; 16] = *b"f5d965df75336270";
     let iv: [u8; 16] = *b"97b60394abc2fbe1";
-    let plain = b"\x89PNG\r\n\x1a\nfake-cover-bytes";
-    let encrypted =
-        Aes128CbcEncryptor::new(&key.into(), &iv.into()).encrypt_padded_vec::<Pkcs7>(plain);
+    let mut webp_padded = Vec::new();
+    webp_padded.extend_from_slice(b"RIFF");
+    webp_padded.extend_from_slice(&12_u32.to_le_bytes());
+    webp_padded.extend_from_slice(b"WEBP");
+    webp_padded.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    let true_len = webp_padded.len();
+    webp_padded.resize(32, 0);
+
+    let mut enc_buf = webp_padded.clone();
+    let encrypted = Aes128CbcEncryptor::new(&key.into(), &iv.into())
+        .encrypt_padded::<NoPadding>(&mut enc_buf, 32)
+        .expect("encrypt no padding")
+        .to_vec();
 
     let decrypted = decrypt_cover_bytes(&encrypted).expect("encrypted cover should decrypt");
-    assert_eq!(decrypted, plain);
+    assert_eq!(decrypted.len(), true_len);
+    assert_eq!(
+        decrypted,
+        webp_padded.get(..true_len).expect("valid prefix")
+    );
+}
+
+#[test]
+fn cover_url_resolution_webp_routing_and_renewal_eligibility() {
+    assert_eq!(DEFAULT_IMAGE_ORIGIN, "https://pic.hfdqcn.cn");
+    assert_eq!(
+        resolve_cover_url("/upload_01/a.jpg"),
+        "https://pic.hfdqcn.cn/upload_01/a.jpg"
+    );
+    assert_eq!(
+        resolve_cover_url("https://pic.qnlycc.cn/upload_01/a.jpg?auth_key=1"),
+        "https://pic.hfdqcn.cn/upload_01/a.jpg?auth_key=1"
+    );
+
+    assert_eq!(
+        build_webp_candidate_url("https://pic.hfdqcn.cn/upload_01/a.png?auth_key=123").as_deref(),
+        Some("https://new2.hfdqcn.cn/upload_01/a.png.webp")
+    );
+    assert_eq!(
+        build_webp_candidate_url("https://huangguoai.com/upload/a.jpg"),
+        None
+    );
+    assert_eq!(
+        build_webp_candidate_url("https://pic.hfdqcn.cn/static/a.png"),
+        None
+    );
+    assert_eq!(
+        build_webp_candidate_url("https://other.example.com/a.png"),
+        None
+    );
+    assert!(should_prefer_webp_candidate(
+        "https://pic.hfdqcn.cn/a.png?auth_key=1"
+    ));
+    assert!(should_prefer_webp_candidate("https://pic.hfdqcn.cn/a.BMP"));
+    assert!(!should_prefer_webp_candidate("https://pic.hfdqcn.cn/a.jpg"));
+    assert!(!should_prefer_webp_candidate(
+        "https://pic.hfdqcn.cn/a.jpeg"
+    ));
+
+    assert_eq!(
+        parse_renewable_cover_auth_expiry(
+            "https://pic.hfdqcn.cn/upload_01/a.jpg?auth_key=1797356731-0-0-b570e8dd569b6d969c1d6060bb9321fb"
+        ),
+        Some(1_797_356_731)
+    );
+    assert_eq!(
+        parse_renewable_cover_auth_expiry("https://new2.hfdqcn.cn/a.png.webp"),
+        None
+    );
+}
+
+#[test]
+fn direct_public_get_whitelist_and_v1_manifest_decoder() {
+    assert!(is_direct_public_get_eligible(
+        "GET",
+        "/api/videos?page=1&size=20&sort=hot_window&is_original=1"
+    ));
+    assert!(is_direct_public_get_eligible(
+        "GET",
+        "/api/videos/category/ai-duanju?page=1&size=20&sort=new"
+    ));
+    assert!(is_direct_public_get_eligible(
+        "GET",
+        "/api/search/suggest?type=video&q=%E9%83%BD%E5%B8%82"
+    ));
+    assert!(!is_direct_public_get_eligible(
+        "GET",
+        "/api/videos?page=1&sort=random"
+    ));
+    assert!(!is_direct_public_get_eligible(
+        "GET",
+        "/api/videos?page=01&size=20"
+    ));
+    assert!(!is_direct_public_get_eligible(
+        "GET",
+        "/api/videos?page=1;size=20"
+    ));
+    assert!(!is_direct_public_get_eligible("GET", "/api/home"));
+
+    let sample_m3u8 = format!(
+        "{V1_KNOWN_PREFIX}2.hfdqcn.cn/v/crypt.key\"\n#EXTINF:5.0,\nseg0.ts\n#EXT-X-ENDLIST\n"
+    );
+    assert_eq!(decode_v1_manifest(&sample_m3u8), sample_m3u8);
+
+    let b1 = BASE64_STANDARD.encode(sample_m3u8.as_bytes());
+    let b2 = format!("{}!junk!", BASE64_STANDARD.encode(b1.as_bytes()));
+    assert_eq!(decode_v1_manifest(&b2), sample_m3u8);
+
+    let xor_key = b"secretKey17Bytes!";
+    let mut xored: Vec<u8> = sample_m3u8
+        .as_bytes()
+        .iter()
+        .enumerate()
+        .map(|(i, b)| b ^ xor_key.get(i % xor_key.len()).copied().unwrap_or(0))
+        .collect();
+    xored.extend_from_slice(b"trailing-junk");
+    let encoded_xor = format!("{}\n", BASE64_STANDARD.encode(&xored));
+    assert_eq!(decode_v1_manifest(&encoded_xor), sample_m3u8);
 }
 
 #[test]
@@ -357,12 +482,17 @@ async fn loopback_proxy_decrypts_and_disk_caches_cover_images() {
     );
     storage.ensure_dirs().await.expect("ensure dirs");
 
-    let plain_png: &[u8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+    let plain_png: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4, 5, 6, 7, 8,
+    ];
+    let mut enc_buf = plain_png.to_vec();
     let encrypted = Aes128CbcEncryptor::new(
         &(*b"f5d965df75336270").into(),
         &(*b"97b60394abc2fbe1").into(),
     )
-    .encrypt_padded_vec::<Pkcs7>(plain_png);
+    .encrypt_padded::<NoPadding>(&mut enc_buf, plain_png.len())
+    .expect("encrypt no padding")
+    .to_vec();
     let encrypted_bytes = Bytes::from(encrypted);
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -561,18 +691,18 @@ async fn cover_cache_hits_when_auth_key_rotates_and_preserves_other_queries() {
     let clock = Arc::new(FixedClock::new(1_700_000_000));
     let store = crate::cover_cache::CoverCacheStore::new(db, Arc::clone(&storage), clock);
 
-    let url_t0 = "https://pic.qnlycc.cn/upload_01/2026.jpg?auth_key=1795627353-0-0-aaa#frag";
-    let url_t1 = "https://pic.qnlycc.cn/upload_01/2026.jpg?auth_key=1795627999-0-0-bbb";
+    let url_t0 = "https://pic.hfdqcn.cn/upload_01/2026.jpg?auth_key=1795627353-0-0-aaa#frag";
+    let url_t1 = "https://pic.hfdqcn.cn/upload_01/2026.jpg?auth_key=1795627999-0-0-bbb";
     assert_eq!(
         crate::cover_cache::build_cover_rel_path(url_t0),
         crate::cover_cache::build_cover_rel_path(url_t1)
     );
     assert_ne!(
         crate::cover_cache::build_cover_rel_path(
-            "https://pic.qnlycc.cn/upload_01/2026.jpg?w=300&auth_key=1"
+            "https://pic.hfdqcn.cn/upload_01/2026.jpg?w=300&auth_key=1"
         ),
         crate::cover_cache::build_cover_rel_path(
-            "https://pic.qnlycc.cn/upload_01/2026.jpg?w=600&auth_key=1"
+            "https://pic.hfdqcn.cn/upload_01/2026.jpg?w=600&auth_key=1"
         )
     );
 
@@ -589,4 +719,112 @@ async fn cover_cache_hits_when_auth_key_rotates_and_preserves_other_queries() {
         Some(b"\xFF\xD8\xFFcached-cover-jpeg".as_slice()),
         "rotating auth_key query param must still hit cached cover on disk"
     );
+}
+
+async fn spawn_scoped_cdn_server() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    use bytes::Bytes;
+    use http_body_util::Full;
+    use hyper::server::conn::http1;
+    use hyper::service::service_fn;
+    use hyper::{Request, Response, StatusCode};
+    use hyper_util::rt::TokioIo;
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let cdn_addr = listener.local_addr().expect("addr");
+    let task = tokio::spawn(async move {
+        for _ in 0..2 {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let io = TokioIo::new(stream);
+                let svc = service_fn(|req: Request<hyper::body::Incoming>| async move {
+                    let has_auth = req.headers().contains_key("x-cdn-auth");
+                    let resp = match req.uri().path() {
+                        "/v/index.m3u8" if !has_auth => Response::builder()
+                            .status(StatusCode::FORBIDDEN)
+                            .body(Full::new(Bytes::new()))
+                            .expect("403"),
+                        "/v/index.m3u8" => Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "application/vnd.apple.mpegurl")
+                            .body(Full::new(Bytes::from(
+                                "#EXTM3U\n#EXTINF:5.0,\nseg0.ts\n#EXT-X-ENDLIST\n",
+                            )))
+                            .expect("m3u8"),
+                        "/v/seg0.ts" if has_auth => Response::builder()
+                            .status(StatusCode::BAD_REQUEST)
+                            .body(Full::new(Bytes::new()))
+                            .expect("unexpected auth on ts"),
+                        "/v/seg0.ts" => Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "video/mp2t")
+                            .body(Full::new(Bytes::from_static(b"OK-TS")))
+                            .expect("ts"),
+                        _ => Response::builder()
+                            .status(StatusCode::NOT_FOUND)
+                            .body(Full::new(Bytes::new()))
+                            .expect("404"),
+                    };
+                    Ok::<_, std::convert::Infallible>(resp)
+                });
+                drop(http1::Builder::new().serve_connection(io, svc).await);
+            });
+        }
+    });
+    (cdn_addr, task)
+}
+
+#[tokio::test]
+async fn loopback_proxy_respects_m3u8_and_other_cdn_header_flags() {
+    let (cdn_addr, task) = spawn_scoped_cdn_server().await;
+
+    let root = tempdir().expect("tempdir");
+    let layout = Arc::new(
+        StorageLayout::new(&root.path().join("data"), &root.path().join("cache")).expect("layout"),
+    );
+    layout.ensure_dirs().await.expect("dirs");
+    let proxy = LoopbackProxyHandle::start(layout).await.expect("proxy");
+    let key = EpisodeKey::new(
+        SeriesId::try_from(9).expect("series 9"),
+        EpisodeNumber::try_from(1).expect("ep 1"),
+    );
+    let cdn = CdnAuthHeaders {
+        referer: String::new(),
+        user_agent: String::new(),
+        auth_header_name: Some("x-cdn-auth".to_owned()),
+        auth_header_value: Some("tok".to_owned()),
+        cdn_app: Some("150".to_owned()),
+        m3u8_enabled: true,
+        other_enabled: false,
+    };
+    let proxied = proxy
+        .register_online_stream_cdn(key, &format!("http://{cdn_addr}/v/index.m3u8"), &cdn)
+        .expect("register");
+
+    let client = reqwest::Client::new();
+    let manifest_body = client
+        .get(&proxied)
+        .send()
+        .await
+        .expect("get m3u8")
+        .text()
+        .await
+        .expect("m3u8 text");
+    let seg_path = manifest_body
+        .lines()
+        .find(|line| line.starts_with("/online/"))
+        .expect("seg line");
+    let seg_bytes = client
+        .get(format!("{}{seg_path}", proxy.base_url()))
+        .send()
+        .await
+        .expect("get ts")
+        .bytes()
+        .await
+        .expect("ts bytes");
+    assert_eq!(seg_bytes.as_ref(), b"OK-TS");
+    proxy.shutdown();
+    drop(task);
 }
