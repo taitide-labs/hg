@@ -247,6 +247,22 @@ async fn handle_http(req: Request<Incoming>, state: &UpstreamState) -> Response<
         return handle_scope_post(req, state, scope, is_public_json).await;
     }
 
+    if (method == Method::GET || method == Method::HEAD) && path.starts_with("/api/") {
+        let path_with_query = req
+            .uri()
+            .path_and_query()
+            .map_or_else(|| path.clone(), |pq| pq.as_str().to_owned());
+        state.calls.lock().push(RecordedUpstreamCall {
+            scope: "public".to_owned(),
+            method: method.as_str().to_owned(),
+            path: path_with_query.clone(),
+        });
+        let (status_code, body) =
+            dispatch_api_route(method.as_str(), &path_with_query, &state.base_url);
+        let status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        return json_response(status, &body);
+    }
+
     if method == Method::GET || method == Method::HEAD {
         return handle_media_or_cover(&method, &path, state);
     }
